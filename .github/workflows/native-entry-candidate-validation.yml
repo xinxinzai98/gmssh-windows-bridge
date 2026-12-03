@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: dddfe08f516bb8e3bb7bad5301266d9bc589bb90
+          ref: 850258f1333e2cd384336329b58ad7d9881e74c9
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -28,7 +28,7 @@ jobs:
       - name: Verify immutable source
         shell: bash
         run: |
-          test "$(git rev-parse HEAD)" = dddfe08f516bb8e3bb7bad5301266d9bc589bb90
+          test "$(git rev-parse HEAD)" = 850258f1333e2cd384336329b58ad7d9881e74c9
           git rev-parse HEAD
       - run: python -m pip install ".[desktop,ai]"
       - name: Native Node and workspace permission regressions
@@ -61,7 +61,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: native-macos-${{ matrix.python }}-dddfe08
+          name: native-macos-${{ matrix.python }}-850258f
           path: |
             ${{ runner.temp }}/native-*.log
             ${{ runner.temp }}/native-payloads/*json
@@ -75,7 +75,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: dddfe08f516bb8e3bb7bad5301266d9bc589bb90
+          ref: 850258f1333e2cd384336329b58ad7d9881e74c9
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -86,7 +86,7 @@ jobs:
       - name: Verify immutable source
         shell: bash
         run: |
-          test "$(git rev-parse HEAD)" = dddfe08f516bb8e3bb7bad5301266d9bc589bb90
+          test "$(git rev-parse HEAD)" = 850258f1333e2cd384336329b58ad7d9881e74c9
           git rev-parse HEAD
       - run: python -m pip install ".[desktop,ai]"
       - name: Portable workspace permission regressions
@@ -115,5 +115,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: native-windows-${{ matrix.python }}-dddfe08
+          name: native-windows-${{ matrix.python }}-850258f
           path: ${{ runner.temp }}/native-*.log

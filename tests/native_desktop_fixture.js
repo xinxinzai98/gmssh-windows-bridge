@@ -61,8 +61,8 @@ document.getElementById('run').onclick=async()=>{
   assert(!calls.some(value=>value.type==='gmssh-pair-desktop-auth'),'原生桌面不触发监控重连或自有桌面认证');
   assert((await state()).mediaRequests===0,'全流程未请求自有桌面媒体接口');
   assert(!((await state()).sessions||[]).some(s=>s.state==='connected'),'交接不记录为原生桌面已连接');
-  const originalDevices=window.gmsshHomeController.filesDevices;let allowView=true;
-  window.gmsshHomeController.filesDevices=()=>originalDevices().map(d=>d.id===id?{...d,permissions:{view:allowView,terminal:false,files:true}}:d);
+  const originalDevices=window.gmsshHomeController.filesDevices;let allowView=true,allowTerminal=false;
+  window.gmsshHomeController.filesDevices=()=>originalDevices().map(d=>d.id===id?{...d,permissions:{view:allowView,terminal:allowTerminal,files:true}}:d);
   const beforePermissions=(await state()).attempts;
   for(const layout of ['terminal','split']){
    c.remove();
@@ -73,6 +73,13 @@ document.getElementById('run').onclick=async()=>{
    assert(document.querySelector('.gm-workspace-body .gm-device-details')&&!window.gmsshWindowsControllers.get(id).frame(),'权限回退恢复 '+layout+' 时只显示安全概览');
   }
   for(const mode of ['terminal','split']){await c.open(id,mode);assert((await state()).attempts===beforePermissions,'显式非桌面 '+mode+' 权限回退不唤起');}
+  allowTerminal=true;const terminalsBeforeRestore=terminalCalls;c.remove();
+  await window.electronAPI.invoke('render-to-main',{type:'gmssh-workspace',data:{action:'layout',data:{tabs:[id],selected:id,devices:{[id]:{layout:'terminal',ratio:.6,zoom:'fit',quality:'balanced',display:0}}}}});
+  c=installGMSSHWorkspace({viewerUrl:location.origin+'/'});await wait(()=>terminalCalls>terminalsBeforeRestore);
+  assert(terminalCalls>terminalsBeforeRestore,'保存的获准终端布局恢复原终端入口');
+  assert((await state()).attempts===beforePermissions,'获准终端恢复不唤起原生桌面');
+  assert((await window.electronAPI.invoke('render-to-main',{type:'gmssh-workspace',data:{action:'get',data:{}}})).data.devices[id].layout==='terminal','获准终端恢复不覆盖 terminal 偏好');
+  allowTerminal=false;
   await c.open(id,'desktop');assert((await state()).attempts===beforePermissions+1,'保留 view 权限时明确打开桌面恰好交接一次');
   allowView=false;await c.open(id,'desktop');assert((await state()).attempts===beforePermissions+1,'失去 view 权限时明确桌面请求也不交接');
   window.gmsshHomeController.filesDevices=originalDevices;

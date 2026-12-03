@@ -9,10 +9,10 @@
 | 检查 | 实际结果 |
 |---|---|
 | `bash tools/cloud_check.sh quick` | 退出 0；Python 11、Node 29 项通过，无失败或跳过 |
-| `bash tools/cloud_check.sh full` | 退出 0；Python 213 通过、14 跳过；Node 187 通过、3 跳过；Go 连接组件 45 个顶层用例通过、1 个 fixture 跳过，解包用例通过；Python/Go 回环联调 10 项检查通过 |
-| 原生模块、工作区和启动器定向 Node 测试 | 41 项通过；含实际工作区模块的 6 项显式意图/权限回退回归，以及来源/主 frame、参数、身份、权限、URI、失败和并发交接 |
+| `bash tools/cloud_check.sh full` | 退出 0；Python 213 通过、14 跳过；Node 188 通过、3 跳过；Go 连接组件 45 个顶层用例通过、1 个 fixture 跳过，解包用例通过；Python/Go 回环联调 10 项检查通过 |
+| 原生模块、工作区和启动器定向 Node 测试 | 42 项通过；含实际工作区模块的 7 项显式意图/权限回退回归，以及来源/主 frame、参数、身份、权限、URI、失败和并发交接 |
 | Mac 初装/更新定向测试 | 初装 5 项通过；更新 30 项通过（两个既有 a38 标识），含缺资源拒绝、签名失败恢复和显式回退；初装断言另行重跑，避免依赖 POSIX API 的跨平台测试问题 |
-| `tests/native_desktop_browser.py` | 初装/升级各 30 项交互检查通过，历史回退界面 3 项通过；1440×900、420×700、360×400 的实际渲染、按钮可达性与横向溢出检查通过 |
+| `tests/native_desktop_browser.py` | 初装/升级各 33 项交互检查通过，历史回退界面 3 项通过；1440×900、420×700、360×400 的实际渲染、按钮可达性与横向溢出检查通过 |
 | `tests/native_desktop_payloads.py` | 用 a38 Git 对象补齐旧 ASAR 保留模块/资源，确认更新后非选择资源逐字节保留；新 launcher 的相对 require 图完整，9 份 CJS 均经 Node 语法解析 |
 | `python3 tests/workspace_toolbar_browser.py --output /tmp/gmssh-native-toolbar-final` | 62 项通过；保留原内嵌工具栏、窄窗口、跨来源消息和会话复用 |
 | 前端构建/镜像 | TypeScript/Vite 构建通过；三份 public 入口脚本与随包镜像逐字节相同 |
@@ -37,7 +37,7 @@ python3 tests/workspace_toolbar_browser.py --output /tmp/gmssh-native-toolbar-fi
 ## 已修复问题与边界
 
 - 修复历史入口关闭 dialog 后异步 `close` 事件可能清除新设备选择的竞态；取消和保存同步使旧状态失效。
-- 修复独立复审指出的权限回退阻合：在改写 mode 前保留调用者的显式桌面意图。保存的 terminal/split 恢复及非桌面操作权限回退进入概览；明确桌面请求仍检查 view。新增 Node 回归在旧 `368ca86` 上以退出 1 复现，修复后 6 项通过；浏览器初装/升级均覆盖零误唤起与明确桌面恰好一次。
+- 修复独立复审指出的权限回退阻合：在改写 mode 前保留调用者的显式桌面意图。保存的 terminal/split 在终端权限撤销时及非桌面操作权限回退进入概览；明确桌面请求仍检查 view。仅在最终解析布局为 desktop/split 时降级，获准的 saved terminal 必须恢复原终端且保留 terminal 偏好。新增 Node 回归在旧 `368ca86` 上复现误唤起、在旧 `dddfe08` 上复现获准终端被覆盖（7 项中 1 项失败）；最终 7 项通过。浏览器初装/升级分别覆盖两面、零误唤起与明确桌面恰好一次。
 - 外部模式的 `show()` 不发起交接，恢复旧 desktop/split 布局转到概览；只有显式打开或保存并打开调用原生入口。
 - 绑定摘要包含主机指纹、账号、SSH 端口和控制器 ID，并使用准确 machineId。只有主页面主 frame 可调用入口，权限和请求字段在主进程检查。失败不回退为媒体连接，也不记录为已连。
 - 更新仅替换 launcher、原生模块及三个入口脚本，保留配置、vendor、其他 ASAR 条目和原回退事务。原有两个 a38 标识及版本限制保持不变，不支持把同版本 a40 客户端直接重复刷新；其他迁移来源需另行处理。
