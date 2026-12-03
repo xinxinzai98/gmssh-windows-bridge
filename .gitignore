@@ -48,6 +48,7 @@ file-places.json
 
 linux-host-pins.json
 workspace-history.json
+rustdesk-targets.json
 controllers.dat
 controller-connection.json
 ai-devices.json

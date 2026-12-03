@@ -35,6 +35,15 @@ python3 tests/workspace_toolbar_browser.py --output /tmp/gmssh-workspace-ui
 
 该检查使用两个临时回环服务验证工作区与真实构建查看器的跨来源交互，输出合成截图及检查结果。覆盖单行工具栏、窄窗口菜单、视图切换、权限和会话复用，结束后关闭服务；不建立真实桌面连接。
 
+原生 RustDesk 入口另有合成浏览器检查（需要同一 Python 环境可导入项目依赖与预装 Playwright，以及本地 Chromium）：
+
+```bash
+node --experimental-vm-modules --test tests/test_native_desktop.cjs tests/test_launcher_startup.cjs
+python tests/native_desktop_browser.py --output /tmp/gmssh-native-entry
+```
+
+先构建前端。浏览器检查从合成初装 ASAR、现有 `macos_update.py` 原位更新及回退结果中提取入口资源，实际渲染并验证配置、恢复、误唤起、失败、分屏和终端；输出资源摘要、检查记录及宽/窄窗口截图。回退使用本地 Git 对象 `69d09ab2dcfb0c852a7e81a56b53e72a9e5a85a2` 的历史 a38 入口；可用 `--legacy-ref` 指定另一份本地旧提交，不自动拉取。所有设备、签名和原生交接均为夹具；不启动真实 Mac App，不连接设备。更新器仍仅支持原有的两个 a38 标识，未放开 a39/a40 同版本刷新或其他升级来源。
+
 测试使用合成设备、临时文件和回环接口；大文件测试也会在临时目录创建合成数据。Windows PowerShell、DPAPI、真实挂载目录等平台项目在条件不满足时跳过；不要用跳过后的通过结果替代 Windows 或 Mac 实机验收。云端环境还需实际执行这些命令，本轮本机检查不能证明云端已经运行成功。
 
 ## 后续边界与待办

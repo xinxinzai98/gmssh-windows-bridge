@@ -86,12 +86,16 @@ window.installGMSSHWorkspace=function({viewerUrl}){
     if(disposed||!device(id)||!/^[a-f0-9]{32}$/i.test(id))return;
     if(mode&&!['overview','desktop','terminal','split'].includes(mode))return;
     const permissions=device(id).permissions,wanted=mode||prefs(id).layout;if(permissions&&(wanted==='terminal'&&!permissions.terminal||wanted==='desktop'&&!permissions.view||wanted==='split'&&(!permissions.view||!permissions.terminal)))mode=permissions.view?'desktop':'overview';
-    const current=device(id);window.gmsshFilesController?.hide();restorePins();for(const [other,controller] of window.gmsshWindowsControllers||[])if(other!==id)controller.hide();
+    const current=device(id),nativeDesktop=window.gmsshWindowsControllers?.get(id)?.nativeDesktop;
+    if(nativeDesktop&&mode==='desktop')return window.gmsshWindowsControllers.get(id).open();
+    // Restoring a workspace never launches an external application or viewer.
+    if(nativeDesktop&&['desktop','split'].includes(mode||prefs(id).layout))mode='overview';
+    window.gmsshFilesController?.hide();restorePins();for(const [other,controller] of window.gmsshWindowsControllers||[])if(other!==id)controller.hide();
     clearInterval(historyTimer);paint++;paneMode=mode||prefs(id).layout;selected=saved.selected=id;if(!saved.tabs.includes(id)){if(saved.tabs.length>=50){note.textContent='最多打开 50 台设备工作区，请先关闭不使用的工作区。';return;}saved.tabs.push(id);}
     saved.devices[id]={...prefs(id),...(mode?{layout:mode}:{})};visible=true;root.hidden=false;body.replaceChildren();note.textContent='';
     selector.replaceChildren(...saved.tabs.map(value=>{const option=make('option','',device(value)?.name||'已移除的设备');option.value=value;return option;}));selector.value=id;
     selector.title=current.name;deviceIcon.src=new URL('ui-icons/'+(current.windows?'windows':'monitor')+'.svg',base).href;deviceIcon.style.filter=current.windows?'none':'';filesButton.disabled=!!permissions&&!permissions.files&&!permissions.files_read;
-    for(const [key,b] of modes){b.setAttribute('aria-pressed',String(key===prefs(id).layout));b.disabled=!!permissions&&(key==='desktop'&&!permissions.view||key==='terminal'&&!permissions.terminal||key==='split'&&(!permissions.view||!permissions.terminal));}
+    for(const [key,b] of modes){b.setAttribute('aria-pressed',String(key===prefs(id).layout));b.disabled=key==='split'&&nativeDesktop||!!permissions&&(key==='desktop'&&!permissions.view||key==='terminal'&&!permissions.terminal||key==='split'&&(!permissions.view||!permissions.terminal));if(key==='split')b.title=nativeDesktop?'原生桌面使用独立 RustDesk 窗口':'分屏';}
     if(!['desktop','split'].includes(prefs(id).layout))window.gmsshWindowsControllers?.get(id)?.hide();
     if(prefs(id).layout==='overview'){const pane=window.gmsshHomeController?.workspaceOverview?.(id);if(pane)body.append(pane);}
     if(['desktop','split'].includes(prefs(id).layout)){if(current.windows)window.gmsshWindowsControllers?.get(id)?.show?.();else window.gmsshHomeController?.openNative?.(id,'desktop');}

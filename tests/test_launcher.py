@@ -59,6 +59,17 @@ class LauncherArchiveTest(unittest.TestCase):
             entry = json.loads(raw[16:16 + text_size])['files']['launcher-config.json']
             start = 8 + length + int(entry['offset'])
             payload = json.loads(raw[start:start + entry['size']])
+            from gmssh_windows_bridge.macos_update import native_entry_resources, PACKAGE, NATIVE_ENTRY_MODULES, NATIVE_ENTRY_ASSETS
+            # This installation fixture also runs on Windows. Parse the bytes
+            # already in memory instead of calling the POSIX-only updater.
+            asar_entries = json.loads(raw[16:16 + text_size])['files']
+            here = Path(__file__).resolve().parents[1] / PACKAGE
+            names = list(NATIVE_ENTRY_MODULES) + ['desktop_web/' + name for name in NATIVE_ENTRY_ASSETS]
+            expected = native_entry_resources({PACKAGE + '/' + name: (here / name).read_bytes() for name in names})
+            for name, body in expected.items():
+                meta = asar_entries[name]
+                offset = 8 + length + int(meta['offset'])
+                self.assertEqual(raw[offset:offset + meta['size']], body, name)
             self.assertEqual(payload['vendorAsar'], 'vendor.asar')
             self.assertEqual(payload['profile'], str(profile))
             info = plistlib.loads((output / 'Contents/Info.plist').read_bytes())

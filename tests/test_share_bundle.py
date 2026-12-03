@@ -97,13 +97,14 @@ class ShareBundleTests(unittest.TestCase):
             (root/'gmssh_windows_bridge/module.py').write_text('public source')
             (root/'gmssh_windows_bridge/agent.json').write_text('private fixture')
             (root/'gmssh_windows_bridge/file-places.json').write_text('private favorite paths')
+            (root/'gmssh_windows_bridge/rustdesk-targets.json').write_text('private synthetic device bindings')
             web=root/'gmssh_windows_bridge/desktop_web';web.mkdir()
             (web/'gmssh-home.js').write_text('canonical generated asset')
             (web/'gmssh-home 2.js').write_text('pre-existing conflict copy')
             files = public_files(root)
             self.assertEqual(set(files), {'README.md', 'AGENTS.md', 'gmssh_windows_bridge/module.py','gmssh_windows_bridge/desktop_web/gmssh-home.js'})
             self.assertEqual((web/'gmssh-home 2.js').read_text(),'pre-existing conflict copy')
-            for name in ['catalog.json', 'connection.json', 'local.app/info.json', 'bridge_host_key', 'windows_known_hosts', '.DS_Store',
+            for name in ['catalog.json', 'connection.json', 'local.app/info.json', 'bridge_host_key', 'windows_known_hosts', '.DS_Store', 'private/rustdesk-targets.json',
                          'private/ai-devices.json', 'private/ai-status.json', 'private/ai-tasks.json', 'private/ai-job-11111111111111111111111111111111.dat', 'private/registry.lock',
                          'private/connect-password.dat', 'private/connect-meta.dat', 'private/connect-identity.dat', 'private/uninstall.json',
                          'personal.gmsshbackup', 'GMSSH-devices-20260101.json', 'GMSSH-connection-QR.png', 'private/file-places.json', 'private/linux-host-pins.json', 'private/workspace-history.json', 'private/controllers.dat', 'private/controller-connection.json']:

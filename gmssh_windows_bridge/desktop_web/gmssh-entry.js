@@ -1,5 +1,46 @@
 /* GMSSH 2.0.4 page integration; no account records or vendor files change. */
-window.installWindowsDesktopEntry = function ({ machineId, viewerUrl, label = "Windows 桌面", card, autoConnect = false, preserveSession = false, accessToken, managed = false }) {
+window.installGMSSHNativeDesktop=function({devices}){
+  window.gmsshNativeDesktopController?.remove();
+  const known=new Map(devices.map(value=>[value.machineId,value.label||'Windows']));
+  const make=(tag,text)=>{const node=document.createElement(tag);if(text!==undefined)node.textContent=text;return node;};
+  const errors={NATIVE_CLIENT_NOT_FOUND:'本机未找到 RustDesk，请先安装官方客户端。',NATIVE_PLATFORM_UNSUPPORTED:'此入口目前支持 Mac 客户端。',NATIVE_TARGET_REQUIRED:'请先填写这台电脑的 RustDesk ID。',INVALID_NATIVE_TARGET:'请填写 RustDesk ID，或有效的 IPv4 / IPv6 直连地址。',NATIVE_BINDING_CHANGED:'设备身份已变化，请重新核对并保存 RustDesk ID。',NATIVE_LAUNCH_FAILED:'未能打开 RustDesk，请检查本机客户端。',NATIVE_LAUNCH_BUSY:'正在打开这台设备的 RustDesk 窗口。',NATIVE_CONFIG_INVALID:'本机原生桌面配置无法读取，请保留原文件并检查配置。',ACCESS_DENIED:'当前设备授权未允许桌面访问。'};
+  const call=async(action,machineId,extra={})=>{const reply=await window.electronAPI.invoke('render-to-main',{type:'gmssh-native-desktop',data:{action,machineId,...extra}});if(reply?.status!=='ok')throw Error(errors[reply?.code]||'原生桌面入口未完成，请检查本机配置。');return reply.data;};
+  const dialog=make('dialog'),title=make('h2','RustDesk 连接设置'),description=make('p'),form=make('form'),label=make('label','RustDesk ID 或直连地址'),target=make('input'),hint=make('p','推荐填写 RustDesk ID；此会话使用 RustDesk 自己的密码和权限，在原生窗口中输入和记住。IPv6 直连可填写 [地址]:端口。'),note=make('p'),buttons=make('div'),cancel=make('button','取消'),save=make('button','保存'),saveOpen=make('button','保存并打开'),toast=make('div');
+  dialog.setAttribute('aria-label','RustDesk 连接设置');dialog.className='gm-native-desktop-dialog';target.required=true;target.maxLength=128;target.autocomplete='off';target.spellcheck=false;target.name='rustdesk-target';target.setAttribute('aria-label','RustDesk ID 或直连地址');target.placeholder='例如 123456789';label.append(target);note.setAttribute('role','status');toast.setAttribute('role','status');toast.hidden=true;
+  cancel.type='button';save.type='submit';saveOpen.type='submit';buttons.append(cancel,save,saveOpen);form.append(label,hint,note,buttons);dialog.append(title,description,form);document.body.append(dialog,toast);
+  const style=make('style');style.textContent='.gm-native-desktop-dialog{width:min(480px,calc(100vw - 40px));box-sizing:border-box;background:var(--gm-surface,#202020);color:var(--gm-text,#eee);border:1px solid #555;border-radius:12px;padding:24px;font:14px system-ui;max-height:calc(100dvh - 32px);overflow-y:auto}.gm-native-desktop-dialog::backdrop{background:#0008}.gm-native-desktop-dialog h2{font-size:18px;margin:0 0 14px}.gm-native-desktop-dialog label{display:block}.gm-native-desktop-dialog input{display:block;box-sizing:border-box;width:100%;margin:8px 0;padding:10px;background:#141414;color:#eee;border:1px solid #666;border-radius:6px;font:inherit}.gm-native-desktop-dialog p{line-height:1.6;overflow-wrap:anywhere}.gm-native-desktop-dialog form>div{display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap}.gm-native-desktop-dialog button{padding:8px 12px;font:inherit;cursor:pointer}.gm-native-desktop-dialog [role=status]{color:#ffc587}';document.head.append(style);
+  Object.assign(toast.style,{position:'fixed',bottom:'24px',right:'24px',maxWidth:'min(420px,calc(100vw - 80px))',padding:'12px 16px',background:'#252528',color:'#eee',border:'1px solid #666',borderRadius:'8px',zIndex:'2147483647',font:'14px system-ui'});
+  let selected,epoch=0,disposed=false,timer;const pending=new Set();
+  function activate(id){window.gmsshWindowsControllers?.get(id)?.useNative?.();window.gmsshHomeController?.nativeDesktop?.(id);}
+  function notify(message){if(disposed)return;toast.textContent=message;toast.hidden=false;clearTimeout(timer);timer=setTimeout(()=>{toast.hidden=true;},6000);}
+  async function launch(id){await call('open',id);notify('已交给 RustDesk；连接结果以原生窗口为准。');}
+  async function open(id,configure=false){
+    if(disposed||!known.has(id)||pending.has(id))return;
+    const current=++epoch;pending.add(id);
+    try{
+      const state=await call('status',id);if(disposed||current!==epoch)return;
+      if(state.target&&!configure){activate(id);await launch(id);return;}
+      selected=id;description.textContent=known.get(id)+' · 原生桌面在独立窗口打开';target.value=state.target||'';note.textContent=state.identityChanged?'设备身份已变化，请重新核对目标。':'';
+      if(!dialog.open)dialog.showModal();target.focus();
+    }catch(error){notify(error.message);}finally{pending.delete(id);}
+  }
+  // Invalidate synchronously. A queued close event must not erase a newly
+  // selected device when the dialog is reopened before that event arrives.
+  function closeDialog(){epoch++;selected=undefined;target.value='';if(dialog.open)dialog.close();}
+  cancel.onclick=closeDialog;dialog.addEventListener('cancel',event=>{event.preventDefault();closeDialog();});
+  form.onsubmit=async event=>{
+    event.preventDefault();if(!selected||save.disabled)return;const id=selected,current=epoch,shouldOpen=event.submitter===saveOpen;
+    save.disabled=saveOpen.disabled=true;note.textContent='';
+    try{
+      await call('save',id,{target:target.value.trim()});if(disposed||current!==epoch)return;activate(id);
+      closeDialog();if(shouldOpen)await launch(id);else notify('已保存这台设备的 RustDesk 连接目标。');
+    }catch(error){if(dialog.open)note.textContent=error.message;else notify(error.message);}
+    finally{save.disabled=saveOpen.disabled=false;}
+  };
+  return window.gmsshNativeDesktopController={open,remove(){disposed=true;closeDialog();clearTimeout(timer);dialog.remove();style.remove();toast.remove();delete window.gmsshNativeDesktopController;}};
+};
+
+window.installWindowsDesktopEntry = function ({ machineId, viewerUrl, label = "Windows 桌面", card, autoConnect = false, preserveSession = false, accessToken, managed = false, nativeDesktop = false }) {
   const url = new URL(viewerUrl);
   if (url.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(url.hostname) ||
       url.username || url.password || url.search || url.hash ||
@@ -152,6 +193,7 @@ window.installWindowsDesktopEntry = function ({ machineId, viewerUrl, label = "W
     if (active) { document.documentElement.removeAttribute("data-windows-desktop-active"); document.querySelector(".tab-chip--home")?.click(); }
   }
   function reserve(){
+    if(nativeDesktop)return;
     if(tab)return;
       tab = document.createElement("div");
       tab.className = "gmssh-windows-tab";
@@ -173,6 +215,8 @@ window.installWindowsDesktopEntry = function ({ machineId, viewerUrl, label = "W
       slot.append(tab);
   }
   function show() {
+    // Showing or restoring an internal view must never launch an external app.
+    if(nativeDesktop)return;
     const existing = !!panel;
     window.gmsshFilesController?.hide();
     if (managed) for (const controller of window.gmsshWindowsControllers?.values() || []) controller.hide();
@@ -209,7 +253,7 @@ window.installWindowsDesktopEntry = function ({ machineId, viewerUrl, label = "W
     mountTab();
     if (existing && autoConnect) panel.querySelector('iframe').contentWindow?.postMessage({type:'gmssh-desktop-tool',tool:'reconnect'},url.origin);
   }
-  function open(){if(managed&&window.gmsshWorkspaceController)return window.gmsshWorkspaceController.open(boundId,'desktop');return show();}
+  function open(){if(nativeDesktop)return window.gmsshNativeDesktopController?.open(boundId);if(managed&&window.gmsshWorkspaceController)return window.gmsshWorkspaceController.open(boundId,'desktop');return show();}
   function click(event) {
     const target = event.target instanceof Element ? event.target : undefined;
     if (target?.closest(".tabs-container .tab-chip") && !target.closest(".tab-chip__close")) {
@@ -233,8 +277,8 @@ window.installWindowsDesktopEntry = function ({ machineId, viewerUrl, label = "W
     if (!managed) { slot.remove(); style.remove(); }
   };
   if (!managed) window.removeWindowsDesktopEntry = remove;
-  return { open, show, reserve, hide, close, remove, frame:()=>panel?.querySelector('iframe'),
-    matches:device=>device.viewerUrl===viewerUrl&&device.accessToken===accessToken&&!!device.autoConnect===autoConnect&&(device.label??'Windows 桌面')===label };
+  return { open, show, reserve, hide, close, remove, get nativeDesktop(){return nativeDesktop;},useNative(){if(!nativeDesktop){close();nativeDesktop=true;}},frame:()=>panel?.querySelector('iframe'),
+    matches:device=>!!device.nativeDesktop===nativeDesktop&&device.viewerUrl===viewerUrl&&device.accessToken===accessToken&&!!device.autoConnect===autoConnect&&(device.label??'Windows 桌面')===label };
 };
 
 window.installWindowsDesktopEntries = function (devices) {
