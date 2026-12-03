@@ -1,0 +1,119 @@
+name: Native entry candidate validation
+on:
+  push:
+    branches: ['codex/validate-native-entry-*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  macos-feature:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dddfe08f516bb8e3bb7bad5301266d9bc589bb90
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify immutable source
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = dddfe08f516bb8e3bb7bad5301266d9bc589bb90
+          git rev-parse HEAD
+      - run: python -m pip install ".[desktop,ai]"
+      - name: Native Node and workspace permission regressions
+        shell: bash
+        run: |
+          set -o pipefail
+          node --experimental-vm-modules --test --test-concurrency=1 tests/test_native_desktop.cjs tests/test_native_workspace.cjs tests/test_launcher_startup.cjs 2>&1 | tee "$RUNNER_TEMP/native-node.log"
+      - name: Python initial installation and existing update/rollback
+        shell: bash
+        run: |
+          set -o pipefail
+          python -m unittest discover -s tests -p test_launcher.py -v 2>&1 | tee "$RUNNER_TEMP/native-install.log"
+          python -m unittest discover -s tests -p test_macos_update.py -v 2>&1 | tee "$RUNNER_TEMP/native-update.log"
+      - name: Retained a38 modules and new launcher require graph
+        shell: bash
+        run: |
+          set -o pipefail
+          python tests/native_desktop_payloads.py --output "$RUNNER_TEMP/native-payloads" 2>&1 | tee "$RUNNER_TEMP/native-asar.log"
+      - run: python tools/build_share_bundle.py --check-only
+      - name: Surface failure details without changing assertions
+        if: failure()
+        shell: python
+        run: |
+          from pathlib import Path
+          import os
+          for path in Path(os.environ['RUNNER_TEMP']).glob('native-*.log'):
+              tail='\n'.join(path.read_text(encoding='utf-8', errors='replace').splitlines()[-70:])
+              escaped=tail.replace('%','%25').replace('\r','%0D').replace('\n','%0A')
+              print('::error title='+path.name+'::'+escaped)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-macos-${{ matrix.python }}-dddfe08
+          path: |
+            ${{ runner.temp }}/native-*.log
+            ${{ runner.temp }}/native-payloads/*json
+  windows-compatibility:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dddfe08f516bb8e3bb7bad5301266d9bc589bb90
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify immutable source
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = dddfe08f516bb8e3bb7bad5301266d9bc589bb90
+          git rev-parse HEAD
+      - run: python -m pip install ".[desktop,ai]"
+      - name: Portable workspace permission regressions
+        shell: bash
+        run: |
+          set -o pipefail
+          node --test tests/test_native_workspace.cjs 2>&1 | tee "$RUNNER_TEMP/native-workspace.log"
+          node --check gmssh_windows_bridge/native-desktop.cjs
+      - name: Portable initial ASAR and private target exclusion
+        shell: bash
+        run: |
+          set -o pipefail
+          python -m unittest discover -s tests -p test_launcher.py -v 2>&1 | tee "$RUNNER_TEMP/native-install.log"
+          python -m unittest discover -s tests -p test_share_bundle.py -k exports_source_without_profiles -v 2>&1 | tee "$RUNNER_TEMP/native-private-export.log"
+      - run: python tools/build_share_bundle.py --check-only
+      - name: Surface failure details without changing assertions
+        if: failure()
+        shell: python
+        run: |
+          from pathlib import Path
+          import os
+          for path in Path(os.environ['RUNNER_TEMP']).glob('native-*.log'):
+              tail='\n'.join(path.read_text(encoding='utf-8', errors='replace').splitlines()[-70:])
+              escaped=tail.replace('%','%25').replace('\r','%0D').replace('\n','%0A')
+              print('::error title='+path.name+'::'+escaped)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-windows-${{ matrix.python }}-dddfe08
+          path: ${{ runner.temp }}/native-*.log
