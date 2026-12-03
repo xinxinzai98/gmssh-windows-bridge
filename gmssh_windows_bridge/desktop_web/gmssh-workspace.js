@@ -85,11 +85,13 @@ window.installGMSSHWorkspace=function({viewerUrl}){
   async function open(id,mode){
     if(disposed||!device(id)||!/^[a-f0-9]{32}$/i.test(id))return;
     if(mode&&!['overview','desktop','terminal','split'].includes(mode))return;
+    const explicitDesktop=mode==='desktop';
     const permissions=device(id).permissions,wanted=mode||prefs(id).layout;if(permissions&&(wanted==='terminal'&&!permissions.terminal||wanted==='desktop'&&!permissions.view||wanted==='split'&&(!permissions.view||!permissions.terminal)))mode=permissions.view?'desktop':'overview';
     const current=device(id),nativeDesktop=window.gmsshWindowsControllers?.get(id)?.nativeDesktop;
-    if(nativeDesktop&&mode==='desktop')return window.gmsshWindowsControllers.get(id).open();
-    // Restoring a workspace never launches an external application or viewer.
-    if(nativeDesktop&&['desktop','split'].includes(mode||prefs(id).layout))mode='overview';
+    // A permission fallback to desktop is not an explicit desktop request.
+    if(nativeDesktop&&explicitDesktop&&mode==='desktop')return window.gmsshWindowsControllers.get(id).open();
+    // Restore and non-desktop fallbacks always stay inside the safe overview.
+    if(nativeDesktop&&(!mode||['desktop','split'].includes(mode)))mode='overview';
     window.gmsshFilesController?.hide();restorePins();for(const [other,controller] of window.gmsshWindowsControllers||[])if(other!==id)controller.hide();
     clearInterval(historyTimer);paint++;paneMode=mode||prefs(id).layout;selected=saved.selected=id;if(!saved.tabs.includes(id)){if(saved.tabs.length>=50){note.textContent='最多打开 50 台设备工作区，请先关闭不使用的工作区。';return;}saved.tabs.push(id);}
     saved.devices[id]={...prefs(id),...(mode?{layout:mode}:{})};visible=true;root.hidden=false;body.replaceChildren();note.textContent='';

@@ -5,77 +5,18 @@ real public entry scripts extracted from the synthetic ASARs reach Chromium.
 Requires the legacy commit locally; never fetches or installs dependencies.
 """
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
-from unittest.mock import patch
 
 from playwright.sync_api import sync_playwright, expect
-from gmssh_windows_bridge import macos_launcher, macos_update as update
-from test_launcher import LauncherArchiveTest
-from test_macos_update import MacUpdateTests
+from native_desktop_payloads import packaged_resources
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def packaged_resources(output, legacy_ref):
-    captured = {}
-    write_asar = macos_launcher.write_asar
-
-    def capture(path, files):
-        captured.update(files)
-        return write_asar(path, files)
-
-    # Reuse the installation fixture, including its resource assertions. No
-    # installed GMSSH app or codesign/LaunchServices process is involved.
-    with patch.object(macos_launcher, 'write_asar', side_effect=capture):
-        LauncherArchiveTest('test_bundles_vendor_resources_and_protocol_without_external_app_dependency').debug()
-    assert 'native-desktop.cjs' in captured, 'first-install ASAR was not built'
-    payloads = {'first-install': captured}
-    legacy_sha = subprocess.check_output(['git', 'rev-parse', '--verify', legacy_ref + '^{commit}'], cwd=ROOT, text=True).strip()
-    fixture = MacUpdateTests()
-    fixture.setUp()
-    try:
-        # Real historical frontend/launcher bytes, inside the disposable old
-        # updater fixture. The legacy metadata/runtime/signing remain mocked.
-        for name in update.NATIVE_ENTRY_MODULES + update.NATIVE_ENTRY_ASSETS:
-            if name == 'native-desktop.cjs':
-                continue
-            relative = 'gmssh_windows_bridge/' + (name if name.endswith('.cjs') else 'desktop_web/' + name)
-            fixture.files[name] = subprocess.check_output(['git', 'show', legacy_sha + ':' + relative], cwd=ROOT)
-        digest = write_asar(fixture.app / update.APP_FILES[0], fixture.files)
-        fixture.info['ElectronAsarIntegrity']['Resources/app.asar']['hash'] = digest
-        import plistlib
-        (fixture.app / 'Contents/Info.plist').write_bytes(plistlib.dumps(fixture.info))
-        fixture.original_app = {name: (fixture.app / name).read_bytes() for name in update.APP_FILES}
-        for name in update.NATIVE_ENTRY_ASSETS:
-            fixture.new_files[update.PACKAGE + '/desktop_web/' + name] = captured[name]
-        with patch.object(update, 'run', side_effect=fixture.fake_run):
-            backup = update.apply(fixture.state, fixture.new_files, fixture.dist)
-            upgraded, _ = update.read_asar(fixture.app / update.APP_FILES[0])
-            for name, body in update.native_entry_resources(fixture.new_files).items():
-                assert upgraded[name] == captured[name] == body, name
-            payloads['upgraded'] = upgraded
-            update.restore(fixture.state, backup)
-        restored, _ = update.read_asar(fixture.app / update.APP_FILES[0])
-        assert restored == fixture.files and 'native-desktop.cjs' not in restored
-        fixture.assert_restored()
-        payloads['rolled-back'] = restored
-    finally:
-        fixture.doCleanups()
-    manifest = {'legacyCommit': legacy_sha, 'syntheticOnly': True, 'payloads': {}}
-    for label, files in payloads.items():
-        folder = output / label
-        folder.mkdir(parents=True, exist_ok=True)
-        public = {name: files[name] for name in update.NATIVE_ENTRY_MODULES + update.NATIVE_ENTRY_ASSETS if name in files}
-        for name, body in public.items():
-            (folder / name).write_bytes(body)
-        manifest['payloads'][label] = {name: hashlib.sha256(body).hexdigest() for name, body in public.items()}
-    (output / 'payloads.json').write_text(json.dumps(manifest, indent=2) + '\n')
-    return payloads
 
 
 def run(output, chromium, legacy_ref):

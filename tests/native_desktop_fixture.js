@@ -29,7 +29,7 @@ window.electronAPI={invoke:async(_channel,request)=>{
 const devices=[{machineId:id,label:'设计工作站',target:'192.0.2.42',nativeDesktop:true},{machineId:second,label:'实验工作站',target:'2001:db8::43',nativeDesktop:false}].map(value=>({...value,viewerUrl:location.origin+'/readonly/'}));
 if(typeof installGMSSHNativeDesktop==='function')installGMSSHNativeDesktop({devices});installWindowsDesktopEntries(devices);
 window.gmsshHomeController=installGMSSHHome({viewerUrl:location.origin+'/',devices});
-const c=installGMSSHWorkspace({viewerUrl:location.origin+'/'}),wait=async fn=>{for(let i=0;i<200;i++){if(await fn())return;await new Promise(r=>setTimeout(r,20));}throw Error('等待界面结果超时');},state=()=>fetch('/state').then(r=>r.json());
+let c=installGMSSHWorkspace({viewerUrl:location.origin+'/'});const wait=async fn=>{for(let i=0;i<200;i++){if(await fn())return;await new Promise(r=>setTimeout(r,20));}throw Error('等待界面结果超时');},state=()=>fetch('/state').then(r=>r.json());
 document.getElementById('run').onclick=async()=>{
  const out=document.getElementById('result'),checks=[],assert=(ok,note)=>{if(!ok)throw Error(note);checks.push(note);};
  const button=(root,text)=>[...root.querySelectorAll('button')].find(b=>b.textContent===text),dialog=()=>document.querySelector('.gm-native-desktop-dialog'),input=()=>dialog().querySelector('input');
@@ -61,6 +61,21 @@ document.getElementById('run').onclick=async()=>{
   assert(!calls.some(value=>value.type==='gmssh-pair-desktop-auth'),'原生桌面不触发监控重连或自有桌面认证');
   assert((await state()).mediaRequests===0,'全流程未请求自有桌面媒体接口');
   assert(!((await state()).sessions||[]).some(s=>s.state==='connected'),'交接不记录为原生桌面已连接');
+  const originalDevices=window.gmsshHomeController.filesDevices;let allowView=true;
+  window.gmsshHomeController.filesDevices=()=>originalDevices().map(d=>d.id===id?{...d,permissions:{view:allowView,terminal:false,files:true}}:d);
+  const beforePermissions=(await state()).attempts;
+  for(const layout of ['terminal','split']){
+   c.remove();
+   await window.electronAPI.invoke('render-to-main',{type:'gmssh-workspace',data:{action:'layout',data:{tabs:[id],selected:id,devices:{[id]:{layout,ratio:.6,zoom:'fit',quality:'balanced',display:0}}}}});
+   c=installGMSSHWorkspace({viewerUrl:location.origin+'/'});
+   await wait(async()=> (await state()).attempts!==beforePermissions||!!document.querySelector('.gm-workspace-modes button[aria-pressed="true"]'));
+   assert((await state()).attempts===beforePermissions,'恢复已配置设备的 '+layout+' 布局且 terminal 被禁用时不唤起');
+   assert(document.querySelector('.gm-workspace-body .gm-device-details')&&!window.gmsshWindowsControllers.get(id).frame(),'权限回退恢复 '+layout+' 时只显示安全概览');
+  }
+  for(const mode of ['terminal','split']){await c.open(id,mode);assert((await state()).attempts===beforePermissions,'显式非桌面 '+mode+' 权限回退不唤起');}
+  await c.open(id,'desktop');assert((await state()).attempts===beforePermissions+1,'保留 view 权限时明确打开桌面恰好交接一次');
+  allowView=false;await c.open(id,'desktop');assert((await state()).attempts===beforePermissions+1,'失去 view 权限时明确桌面请求也不交接');
+  window.gmsshHomeController.filesDevices=originalDevices;
   out.textContent=checks.length+' checks passed';window.fixtureResult={passed:checks.length,checks};
  }catch(error){out.textContent='FAIL '+error.message;window.fixtureResult={error:error.message,checks};}
  await fetch('/result',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(window.fixtureResult)});
