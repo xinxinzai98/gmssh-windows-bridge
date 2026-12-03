@@ -48,3 +48,7 @@ test('an explicitly requested permitted terminal keeps its original entry',async
   const f=await fixture(t,'desktop',{view:true,terminal:true});await f.controller.open(id,'terminal');
   assert.deepEqual(f.opened,[]);assert.deepEqual(f.terminals,['terminal']);
 });
+test('restoring a permitted terminal preserves its layout without native handoff',async t=>{
+  const f=await fixture(t,'terminal',{view:true,terminal:true});await f.restore();
+  assert.deepEqual(f.opened,[]);assert.deepEqual(f.terminals,['terminal']);assert.equal(f.saved.at(-1).devices[id].layout,'terminal');
+});
