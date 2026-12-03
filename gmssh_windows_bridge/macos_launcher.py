@@ -144,6 +144,7 @@ def _build_launcher(config, output):
         "file-tasks.cjs": (here / "file-tasks.cjs").read_bytes(),
         "linux-files.cjs": (here / "linux-files.cjs").read_bytes(),
         "workspace.cjs": (here / "workspace.cjs").read_bytes(),
+        "native-desktop.cjs": (here / "native-desktop.cjs").read_bytes(),
         "ai-manager.cjs": (here / "ai-manager.cjs").read_bytes(),
         "pairing.cjs": (here / "pairing.cjs").read_bytes(),
         "device-backup.cjs": (here / "device-backup.cjs").read_bytes(),

@@ -8,7 +8,7 @@ const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../gmssh_windows_bridge/launcher.cjs'), 'utf8')
   .replace('start().catch(', 'globalThis.testStartDevice = startDevice;globalThis.completion = start().catch(');
 
-async function launch({ monitoring = true, failure, terminal = false, keychain = true, wake = false, pairingOnly = false, clipboardText = '', adopted = false, fileQuitResponse=0, nativeTransfers=false, recordHistory=false, bundled=false, earlyUrls=[] } = {}) {
+async function launch({ monitoring = true, failure, terminal = false, keychain = true, wake = false, pairingOnly = false, clipboardText = '', adopted = false, fileQuitResponse=0, nativeTransfers=false, recordHistory=false, bundled=false, earlyUrls=[], nativeRoot, nativePeer, nativeLaunch } = {}) {
   const children = [], dialogs = [], copies = [], pickers = [], nativeCalls=[],history=[];let nativeActive=0,nativeShutdowns=0;
   const app = new EventEmitter();
   const handlers = new Map();
@@ -16,7 +16,7 @@ async function launch({ monitoring = true, failure, terminal = false, keychain =
   let nativeInstallCalls = 0;
   const autoUpdater = {checkForUpdates:()=>nativeInstallCalls++,quitAndInstall:()=>nativeInstallCalls++};
   let imported = false, importedUrl, exitCode, clipboardReads = 0,quits=0;const deliveredUrls=[];
-  Object.assign(app, { requestSingleInstanceLock: () => true, whenReady: async () => {}, getPath:()=>'/synthetic/user-data', setAsDefaultProtocolClient:()=>true, exit: value => { exitCode = value; },quit:()=>quits++ });
+  Object.assign(app, { requestSingleInstanceLock: () => true, whenReady: async () => {}, getPath:()=>nativeRoot||'/synthetic/user-data', setAsDefaultProtocolClient:()=>true, exit: value => { exitCode = value; },quit:()=>quits++ });
   const config = { python: '/synthetic/python', vendorAsar: bundled?'vendor.asar':'/synthetic/app.asar', target: '100.64.0.7',
     tailscaleName: 'synthetic-peer', tailscaleCli: '/synthetic/tailscale', port: 22256, keychain, pairingOnly,
     wake: wake ? { mac:'02:00:00:00:00:01', broadcast:'192.168.1.255' } : null,
@@ -45,6 +45,7 @@ async function launch({ monitoring = true, failure, terminal = false, keychain =
       if (name === 'node:fs') return { readFileSync: () => '/* synthetic page entry */' };
       if (name === './launcher-config.json') return config;
       if (name === './device-backup.cjs') return require('../gmssh_windows_bridge/device-backup.cjs');
+      if (name === './native-desktop.cjs') { const real=require('../gmssh_windows_bridge/native-desktop.cjs');return {...real,NativeDesktop:class extends real.NativeDesktop{constructor(options){super({...options,...(nativeLaunch?{launch:nativeLaunch}:{})});}}}; }
       if (name === './ai-manager.cjs') return require('../gmssh_windows_bridge/ai-manager.cjs');
       if (name === './file-tasks.cjs') return nativeTransfers?{FileTasks:class {activeCount(){return nativeActive;}async invoke(action,id,data){nativeCalls.push({action,id,data});if(action==='pick-upload')nativeActive=1;return action==='hello'?{protocol:2}:{};}async shutdown(){nativeShutdowns++;nativeActive=0;this.closed=true;}}}:require('../gmssh_windows_bridge/file-tasks.cjs');
       if (name === './linux-files.cjs') return require('../gmssh_windows_bridge/linux-files.cjs');
@@ -55,7 +56,7 @@ async function launch({ monitoring = true, failure, terminal = false, keychain =
         if(!adopted)return module;
         return {...module,PairingManager:class extends module.PairingManager{
           async restore(){
-            this.records=[{id:'a'.repeat(32),machineId:config.machineId,legacyMachineId:config.machineId}];
+            this.records=[{id:'a'.repeat(32),machineId:config.machineId,legacyMachineId:config.machineId,...(nativePeer?{public:nativePeer}:{})}];
             this.running.set(this.records[0].id,await this.startDevice({...this.legacy[0],target:'2001:db8::42'}));
             return [];
           }
@@ -67,6 +68,33 @@ async function launch({ monitoring = true, failure, terminal = false, keychain =
   await context.completion;
   return { children, app, dialogs, copies, pickers, imported,importedUrl,deliveredUrls, exitCode, ipcMain, autoUpdater, handlers, testStartDevice:context.testStartDevice,nativeInstallCalls:()=>nativeInstallCalls, clipboardReads:()=>clipboardReads,quits:()=>quits,nativeCalls,history,nativeShutdowns:()=>nativeShutdowns };
 }
+test('native handoff is restricted to the main home frame and never starts additional bridge services',async t=>{
+  const os=require('node:os'),root=fs.mkdtempSync(path.join(os.tmpdir(),'gmssh-native-ipc-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const peer={sshHostFingerprint:'SHA256:synthetic-peer',username:'synthetic-user',sshPort:22,authorization:{controller:{id:'controller-one',permissions:{view:true}}}};
+  const opened=[],r=await launch({bundled:true,adopted:true,nativeRoot:root,nativePeer:peer,nativeLaunch:async target=>opened.push(target)});
+  try{
+    r.ipcMain.handle('render-to-main',async()=>({status:'vendor'}));const invoke=r.handlers.get('render-to-main'),before=r.children.length,id='1'.repeat(32);
+    const frame={url:'file:///synthetic/resources/vendor.asar/dist/index.html#/home'},sender={id:123,getURL:()=>frame.url,mainFrame:frame};
+    const event={sender,senderFrame:frame};
+    const request=(action,extra={})=>({type:'gmssh-native-desktop',data:{action,machineId:id,...extra}});
+    assert.equal((await invoke({sender:{getURL:()=> 'https://untrusted.invalid/'}},request('open'))).code,'UNTRUSTED_PAGE');
+    assert.equal((await invoke({sender,senderFrame:null},request('open'))).code,'UNTRUSTED_PAGE');
+    assert.equal((await invoke({sender,senderFrame:{url:frame.url}},request('open'))).code,'UNTRUSTED_PAGE');
+    assert.equal((await invoke(event,request('open',{password:'synthetic-forbidden'}))).code,'INVALID_NATIVE_REQUEST');
+    assert.equal((await invoke(event,request('open',{machineId:'a'.repeat(32)}))).code,'NATIVE_DEVICE_UNAVAILABLE');
+    assert.equal((await invoke(event,request('status'))).data.target,'');
+    assert.equal((await invoke(event,request('save',{target:'123456789'}))).status,'ok');assert.deepEqual(opened,[]);
+    const handoff=await invoke(event,request('open'));assert.equal(handoff.data.state,'handed-off');assert.equal(handoff.data.connected,undefined);
+    assert.deepEqual(opened,['123456789']);assert.equal(r.children.length,before);
+    peer.username='changed-account';assert.equal((await invoke(event,request('open'))).code,'NATIVE_BINDING_CHANGED');
+    assert.equal((await invoke(event,request('status'))).data.target,'');
+    peer.authorization.controller.permissions.view=false;
+    for(const action of ['status','save','open'])assert.equal((await invoke(event,request(action,action==='save'?{target:'987654321'}:{}))).code,'ACCESS_DENIED');
+    assert.equal(opened.length,1);assert.equal(r.children.length,before);
+  }finally{r.app.emit('will-quit');}
+});
+
 test('bundled mode uses only its own resources and delivers cold login callbacks once to the vendor',async()=>{
  const result=await launch({bundled:true,pairingOnly:true,monitoring:false,earlyUrls:['gmssh://auth?code=synthetic-once','https://untrusted.invalid/']});
  try{
@@ -154,7 +182,7 @@ test('page injection returns a value Electron can clone across processes', async
   contents.getURL=()=> 'file:///synthetic/app.asar/dist/index.html#/home';
   contents.send=()=>{};
   contents.executeJavaScript=async code=>{
-    value=vm.runInNewContext(code,{window:{},installWindowsDesktopEntry:()=>({open(){}}),installWindowsMachinePolicy:()=>{},installGMSSHHome:()=>({refresh(){}})});
+    value=vm.runInNewContext(code,{window:{},installGMSSHNativeDesktop:()=>{},installWindowsDesktopEntry:()=>({open(){}}),installWindowsMachinePolicy:()=>{},installGMSSHHome:()=>({refresh(){}})});
     structuredClone(value);
   };
   result.app.emit('browser-window-created',{}, {webContents:contents}); contents.emit('did-finish-load');

@@ -36,6 +36,18 @@ SUPPORTED_APP_IDS = frozenset({APP_ID, 'local.gmssh.windows.launcher.preview.unl
 PACKAGE = 'gmssh_windows_bridge'
 APP_FILES = ('Contents/Resources/app.asar', 'Contents/Info.plist',
              'Contents/MacOS/GMSSH', 'Contents/_CodeSignature/CodeResources')
+# Only these enhancement resources change for the native desktop entry. Keep
+# vendor resources, unrelated wrapper entries and launcher-config.json intact.
+NATIVE_ENTRY_MODULES = ('launcher.cjs', 'native-desktop.cjs')
+NATIVE_ENTRY_ASSETS = ('gmssh-entry.js', 'gmssh-home.js', 'gmssh-workspace.js')
+
+
+def native_entry_resources(wheel_files):
+    paths = {name: PACKAGE + '/' + name for name in NATIVE_ENTRY_MODULES}
+    paths.update({name: PACKAGE + '/desktop_web/' + name for name in NATIVE_ENTRY_ASSETS})
+    if any(name not in wheel_files for name in paths.values()):
+        raise ValueError('更新 wheel 缺少完整的原生桌面入口资源，未修改现有客户端。')
+    return {name: wheel_files[source] for name, source in paths.items()}
 
 
 def run(args):
@@ -252,6 +264,7 @@ def restore(state, backup):
 
 
 def apply(state, wheel_files, dist):
+    native_resources = native_entry_resources(wheel_files)
     app, site, prefix = state['app'], state['site'], state['prefix']
     old_dist = f'{PACKAGE}-{BASE_VERSION}.dist-info'
     if state['info']['GMSSHBridgeVersion'] == __version__:
@@ -274,7 +287,7 @@ def apply(state, wheel_files, dist):
             run([state['python'], '-I', '-c',
                  "import sys;sys.path.insert(0,sys.argv[1]);import gmssh_windows_bridge.desktop,websockets,paramiko", stage])
             files = dict(state['files'])
-            files['gmssh-workspace.js'] = wheel_files[PACKAGE + '/desktop_web/gmssh-workspace.js']
+            files.update(native_resources)
             digest = write_asar(stage / 'app.asar', files)
             info = dict(state['info'])
             info['ElectronAsarIntegrity'] = dict(info['ElectronAsarIntegrity'])

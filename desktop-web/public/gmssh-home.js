@@ -216,6 +216,9 @@ window.installGMSSHHome = function ({ viewerUrl, machineId, target, targetPort =
   const allowed=(record,type)=>type==='files'?(record.binding?.permissions?.files!==false||record.binding?.permissions?.files_read===true):record.binding?.permissions?.[type==='desktop'?'view':type]!==false;
   function invoke(record, type) {
     const current=currentRecords.get(record.id);if(!current){notify('设备列表已变化，请重新选择这台设备。');return;}record=current;if(!allowed(record,type)){notify('当前独立授权未允许此操作，请联系服务端调整权限。');return;}
+    if(record.binding?.nativeDesktop&&type==='desktop'){void window.gmsshNativeDesktopController?.open(record.id);return;}
+    if(record.binding?.nativeDesktop&&type==='power'){notify('请在 RustDesk 原生窗口中操作电源。');return;}
+    if(record.binding?.nativeDesktop&&type==='files'&&!window.gmsshFilesController){notify('文件中心暂不可用，请稍后重试。');return;}
     if(['desktop','terminal'].includes(type)&&window.gmsshWorkspaceController){window.gmsshWorkspaceController.open(record.id,type);return;}
     if(type==='files'&&window.gmsshFilesController&&(record.windows||window.gmsshFilesController.linux)){window.gmsshFilesController.open(record.id);return;}
     if (type === 'terminal') { record.terminal?.click(); return; }
@@ -247,9 +250,9 @@ window.installGMSSHHome = function ({ viewerUrl, machineId, target, targetPort =
   function controls(record) {
     const controls=make('div','gm-device-actions');
     for (const [kind,name,title] of [['desktop','monitor','打开桌面'],['terminal','terminal-window','终端'],['files','arrows-left-right','文件互传']]) {
-      const disabled=(kind==='terminal' ? !record.terminal || record.terminal.disabled : kind==='files'&&window.gmsshFilesController&&(record.windows||window.gmsshFilesController.linux) ? false : !record.desktop || record.desktop.disabled)||!allowed(record,kind);
+      const disabled=(kind==='terminal' ? !record.terminal || record.terminal.disabled : kind==='files'&&window.gmsshFilesController&&(record.windows||window.gmsshFilesController.linux) ? false : !(kind==='desktop'&&record.binding?.nativeDesktop)&&(!record.desktop || record.desktop.disabled))||!allowed(record,kind);
       const button=action('',name,event=>{event.stopPropagation();selected=record.id;invoke(record,kind);},kind==='desktop',disabled);
-      button.title=title;button.setAttribute('aria-label',record.name+' · '+title);controls.append(button);
+      const actionTitle=kind==='desktop'&&record.binding?.nativeDesktop?'打开原生 RustDesk':title;button.title=actionTitle;button.setAttribute('aria-label',record.name+' · '+actionTitle);controls.append(button);
     }
     const more=action('','dots-three',event=>{event.stopPropagation();const box=event.currentTarget.getBoundingClientRect();showDeviceMenu(record,box.right,box.bottom);});
     more.title='更多操作';more.setAttribute('aria-label',record.name+' · 更多操作');controls.append(more);
@@ -264,7 +267,8 @@ window.installGMSSHHome = function ({ viewerUrl, machineId, target, targetPort =
     contextMenu.append(item('设备详情','monitor',()=>openDetails(record.id)),item('复制 IP 地址','copy',()=>void copyAddress(record.address),record.address==='—'||/[＊*]/.test(record.address)));
     contextMenu.append(item('连接诊断','activity',()=>window.gmsshToolsController?.open(record.id,'diagnostics')),item('系统工具','gear',()=>window.gmsshToolsController?.open(record.id,'processes')));
     if(record.windows){
-      contextMenu.append(item('电源操作','power',()=>invoke(record,'power'),!record.desktop||record.desktop.disabled||!allowed(record,'power')));
+      contextMenu.append(item('RustDesk 连接设置','gear',()=>window.gmsshNativeDesktopController?.open(record.id,true),!allowed(record,'desktop')));
+      if(!record.binding?.nativeDesktop)contextMenu.append(item('电源操作','power',()=>invoke(record,'power'),!record.desktop||record.desktop.disabled||!allowed(record,'power')));
       if(window.gmsshPairingController?.edit)contextMenu.append(item('编辑连接地址','gear',()=>window.gmsshPairingController.edit(record.id)));
     }
     contextMenu.append(item('机器设置和其他操作','dots-three',nativeMenu));
@@ -290,9 +294,10 @@ window.installGMSSHHome = function ({ viewerUrl, machineId, target, targetPort =
     const logo=make('img','gm-brand');logo.src=new URL(record.windows?'ui-icons/windows.svg':'brand/gmssh.png',base).href;logo.alt=record.windows?'Windows':'GMSSH';pane.append(logo);
     const title=make('h2','');title.append(status(record),make('span','',record.name));title.title=configuration(record);pane.append(title);
     const address=action('','copy',()=>void copyAddress(record.address),false,record.address==='—'||/[＊*]/.test(record.address));address.append(make('span','gm-address-value',record.address));address.classList.add('gm-copy-address');address.title=record.address+' · 点击复制 IP 地址';address.setAttribute('aria-label','复制 IP 地址 '+record.address);pane.append(address);
-    pane.append(action('打开桌面','monitor',()=>invoke(record,'desktop'),true,!record.desktop||record.desktop.disabled||!allowed(record,'desktop')));
+    pane.append(action(record.binding?.nativeDesktop?'打开原生 RustDesk':'打开桌面','monitor',()=>invoke(record,'desktop'),true,!record.binding?.nativeDesktop&&(!record.desktop||record.desktop.disabled)||!allowed(record,'desktop')));
+    if(record.windows){if(!record.binding?.nativeDesktop)pane.append(action('用原生 RustDesk 打开','monitor',()=>window.gmsshNativeDesktopController?.open(record.id),false,!allowed(record,'desktop')));pane.append(action('RustDesk 连接设置','gear',()=>window.gmsshNativeDesktopController?.open(record.id,true),false,!allowed(record,'desktop')));}
     const pair=make('div','gm-detail-actions');pair.append(action('终端','terminal-window',()=>invoke(record,'terminal'),false,!record.terminal||record.terminal.disabled||!allowed(record,'terminal')),action('文件互传','arrows-left-right',()=>invoke(record,'files'),false,!allowed(record,'files')||!(window.gmsshFilesController&&(record.windows||window.gmsshFilesController.linux))&&(!record.desktop||record.desktop.disabled)));pane.append(pair);
-    if(record.windows)pane.append(action('电源','power',()=>invoke(record,'power'),false,!record.desktop||record.desktop.disabled||!allowed(record,'power')));
+    if(record.windows&&!record.binding?.nativeDesktop)pane.append(action('电源','power',()=>invoke(record,'power'),false,!record.desktop||record.desktop.disabled||!allowed(record,'power')));
     const tools=make('div','gm-detail-actions');tools.append(action('连接诊断','activity',()=>window.gmsshToolsController?.open(record.id,'diagnostics')),action('系统工具','gear',()=>window.gmsshToolsController?.open(record.id,'processes')));pane.append(tools);
     pane.append(make('h3','','连接信息'),make('p','gm-muted',connectionLabel(record)),make('p','gm-muted',record.note||'—'));
     const alternatives=[...new Set(record.binding?.addresses||[])].filter(value=>typeof value==='string'&&value!==record.address);
@@ -421,5 +426,5 @@ window.installGMSSHHome = function ({ viewerUrl, machineId, target, targetPort =
   window.addEventListener('resize',fitWorkspace);void loadNativeMetadata();void refreshSystemInfo();
   const infoInterval=setInterval(()=>{void refreshSystemInfo();void refreshRoutes();},30000);
   window.removeGMSSHHome=()=>{disposed=true;observer.disconnect();clearTimeout(timer);clearTimeout(noticeTimer);clearTimeout(filesTimer);clearInterval(infoInterval);cancelInfo?.();infoFrame?.remove();contextMenu?.remove();detailsDialog.remove();window.removeEventListener('resize',fitWorkspace);root?.remove();host?.classList.remove('gm-native-source');shell.remove();style.remove();};
-  return {refresh:render,select(id){selected=id;fingerprint='';render();},filesDevices:()=>[...currentRecords.values()].map(record=>({id:record.id,name:record.name,windows:record.windows,...(record.binding?.permissions?{permissions:record.binding.permissions}:{})})),permissions(id,value){const binding=byId.get(id);if(binding){binding.permissions={...value};fingerprint='';render();}},workspaceOverview(id){const record=currentRecords.get(id);return record?detailPane(record):null;},openNative(id,channel){const record=currentRecords.get(id);if(!record)return;if(channel==='terminal')record.terminal?.click();else if(!record.windows)record.desktop?.click();},openNativeFiles(id){const record=currentRecords.get(id);if(record&&!record.windows){record.desktop?.click();openLinuxFiles(record);}},remove:window.removeGMSSHHome};
+  return {refresh:render,nativeDesktop(id){const binding=byId.get(id);if(binding){binding.nativeDesktop=true;fingerprint='';render();}},select(id){selected=id;fingerprint='';render();},filesDevices:()=>[...currentRecords.values()].map(record=>({id:record.id,name:record.name,windows:record.windows,...(record.binding?.permissions?{permissions:record.binding.permissions}:{})})),permissions(id,value){const binding=byId.get(id);if(binding){binding.permissions={...value};fingerprint='';render();}},workspaceOverview(id){const record=currentRecords.get(id);return record?detailPane(record):null;},openNative(id,channel){const record=currentRecords.get(id);if(!record)return;if(channel==='terminal')record.terminal?.click();else if(!record.windows)record.desktop?.click();},openNativeFiles(id){const record=currentRecords.get(id);if(record&&!record.windows){record.desktop?.click();openLinuxFiles(record);}},remove:window.removeGMSSHHome};
 };

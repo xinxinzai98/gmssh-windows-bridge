@@ -12,6 +12,7 @@ const readonlyTools = require('./readonly-tools.cjs');
 const { FileTasks } = require('./file-tasks.cjs');
 const { LinuxFiles } = require('./linux-files.cjs');
 const { Workspace } = require('./workspace.cjs');
+const { NativeDesktop, nativeIdentity } = require('./native-desktop.cjs');
 const { AIAccess } = require('./ai-manager.cjs');
 const config = require('./launcher-config.json');
 const bundledVendor = config.vendorAsar === 'vendor.asar';
@@ -54,6 +55,21 @@ const toolQueries = new WeakSet();
 const fileActivity = new Map();
 let fileQuitAllowed=false,confirmingFileQuit=false,nativeFiles,linuxFiles;
 let workspace;
+let nativeDesktop;
+function nativeDesktopManager(){
+  return nativeDesktop??=new NativeDesktop({root:path.join(app.getPath('userData'),'native-desktop'),resolveDevice:machineId=>{
+    const record=pairing?.records.find(value=>value.machineId===machineId),legacy=legacyBindings.find(value=>value.machineId===machineId);
+    const peer=record?.public;
+    const identity=nativeIdentity({fingerprint:peer?.sshHostFingerprint||legacy?.fingerprint,username:peer?.username||legacy?.monitor?.username,
+      port:peer?.sshPort||legacy?.monitor?.targetPort,authorizationId:peer?.authorization?.controller?.id||null});
+    return identity?{identity,name:record?.name||legacy?.label||'Windows',permissions:peer?.authorization?.controller?.permissions}:null;
+  }});
+}
+function nativeDesktopConfigured(machineId){
+  if(!machineId)return false;
+  // A damaged registry must not silently restore an embedded desktop instead.
+  try{return Object.hasOwn(nativeDesktopManager().targets,machineId);}catch{return true;}
+}
 let aiAccess;
 function aiManager(){return aiAccess??=new AIAccess({python:config.python,root:path.join(app.getPath('userData'),'ai-access'),clipboard});}
 app.on('will-quit',()=>aiAccess?.close());
@@ -103,6 +119,12 @@ autoUpdater.checkForUpdates = () => {};
 autoUpdater.quitAndInstall = () => {};
 const handle = ipcMain.handle.bind(ipcMain);
 ipcMain.handle = (channel, listener) => handle(channel, channel === 'render-to-main' ? async (event, request, ...args) => {
+  if(request?.type==='gmssh-native-desktop'){
+    const frame=event.senderFrame;
+    if(event.sender?.getURL().split('#')[0]!==indexUrl||!frame||frame!==event.sender.mainFrame||frame.url?.split('#')[0]!==indexUrl)return {status:'error',code:'UNTRUSTED_PAGE'};
+    try{return {status:'ok',data:await nativeDesktopManager().invoke(request.data)};}
+    catch(error){return {status:'error',code:/^(?:NATIVE_[A-Z_]+|INVALID_NATIVE_[A-Z_]+|ACCESS_DENIED)$/.test(error?.code)?error.code:'NATIVE_DESKTOP_FAILED'};}
+  }
   if(request?.type==='gmssh-ai'){
     if(event.sender?.getURL().split('#')[0]!==indexUrl)return {status:'error',code:'UNTRUSTED_PAGE'};
     try{return {status:'ok',data:await aiManager().invoke(event.sender,request.data)};}
@@ -256,12 +278,12 @@ app.on('browser-window-created', (_event, window) => {
 async function inject(contents) {
   await contents.executeJavaScript(aiPage+'\nif(typeof installGMSSHAI==="function")installGMSSHAI('+JSON.stringify({viewerUrl})+');void 0;');
   const bindings=[...legacyBindings.filter(value=>!pairing?.records.some(record=>record.machineId===value.machineId)),...(pairing?.bindings()||[])];
-  const entries=bindings.map(value=>({machineId:value.machineId??undefined,viewerUrl:value.viewerUrl,label:value.label,
+  const entries=bindings.map(value=>({machineId:value.machineId??undefined,viewerUrl:value.viewerUrl,label:value.label,nativeDesktop:nativeDesktopConfigured(value.machineId),
     card:value.machineId?undefined:{host:value.target,name:value.tailscaleName||value.target},autoConnect:true,accessToken:value.accessToken}));
-  const devices=bindings.map(value=>({machineId:value.machineId,viewerUrl:value.viewerUrl,target:value.target,addresses:value.addresses||[value.target],route:value.route,label:value.label,targetPort:value.monitor?.targetPort,accessToken:value.accessToken,...(value.authorization?{permissions:value.authorization.permissions}:{})}));
+  const devices=bindings.map(value=>({machineId:value.machineId,viewerUrl:value.viewerUrl,target:value.target,addresses:value.addresses||[value.target],route:value.route,label:value.label,nativeDesktop:nativeDesktopConfigured(value.machineId),targetPort:value.monitor?.targetPort,accessToken:value.accessToken,...(value.authorization?{permissions:value.authorization.permissions}:{})}));
   const policies=bindings.filter(value=>value.monitor).map(value=>({bridgePort:value.monitor.port,username:value.monitor.username}));
   const first=devices[0]||{viewerUrl};
-  const bootstrap=entry+'\nif(typeof installWindowsDesktopEntries==="function")installWindowsDesktopEntries('+JSON.stringify(entries)+');else if('+entries.length+')installWindowsDesktopEntry('+JSON.stringify(entries[0]||{})+');\n'+home+'\ninstallWindowsMachinePolicy('+JSON.stringify(policies)+');\nglobalThis.gmsshHomeController=installGMSSHHome('+JSON.stringify({...first,viewerUrl,css:theme,devices})+');\n'+pairingPage+'\nif(typeof installGMSSHPairing==="function")installGMSSHPairing();\n'+backupPage+'\nif(typeof installGMSSHBackup==="function")installGMSSHBackup('+JSON.stringify({viewerUrl})+');\n'+'void 0;';
+  const bootstrap=entry+'\ninstallGMSSHNativeDesktop('+JSON.stringify({devices:entries.filter(value=>value.machineId).map(({machineId,label})=>({machineId,label}))})+');\nif(typeof installWindowsDesktopEntries==="function")installWindowsDesktopEntries('+JSON.stringify(entries)+');else if('+entries.length+')installWindowsDesktopEntry('+JSON.stringify(entries[0]||{})+');\n'+home+'\ninstallWindowsMachinePolicy('+JSON.stringify(policies)+');\nglobalThis.gmsshHomeController=installGMSSHHome('+JSON.stringify({...first,viewerUrl,css:theme,devices})+');\n'+pairingPage+'\nif(typeof installGMSSHPairing==="function")installGMSSHPairing();\n'+backupPage+'\nif(typeof installGMSSHBackup==="function")installGMSSHBackup('+JSON.stringify({viewerUrl})+');\n'+'void 0;';
   await contents.executeJavaScript('(()=>{const module={exports:{}};const exports=module.exports;'+qrDecoder+'\nwindow.jsQR=module.exports;})();\n'+qrPage+'\n'+bootstrap+'\n'+toolsPage+'\nif(typeof installGMSSHTools==="function")installGMSSHTools('+JSON.stringify({viewerUrl})+');\n'+filesPage+'\nif(typeof installGMSSHFileCenter==="function")installGMSSHFileCenter('+JSON.stringify({viewerUrl,devices:devices.filter(d=>d.machineId)})+');\n'+workspacePage+'\nif(typeof installGMSSHWorkspace==="function")installGMSSHWorkspace('+JSON.stringify({viewerUrl})+');void 0;');
 }
 

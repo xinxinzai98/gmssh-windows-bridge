@@ -62,6 +62,11 @@ class MacUpdateTests(unittest.TestCase):
         self.new_files = {update.PACKAGE + '/__init__.py': ('__version__ = "' + __version__ + '"').encode(),
                           update.PACKAGE + '/desktop_web/gmssh-workspace.js': b'new-workspace',
                           self.dist + '/METADATA': ('Name: gmssh-windows-bridge\nVersion: ' + __version__ + '\n').encode()}
+        package = Path(update.__file__).parent
+        self.new_files.update({update.PACKAGE + '/' + name: (package / name).read_bytes()
+                               for name in update.NATIVE_ENTRY_MODULES})
+        self.new_files.update({update.PACKAGE + '/desktop_web/' + name: (package / 'desktop_web' / name).read_bytes()
+                               for name in update.NATIVE_ENTRY_ASSETS if name != 'gmssh-workspace.js'})
         self.original_app = {name: (self.app / name).read_bytes() for name in update.APP_FILES}
         self.fail_signing = False
 
@@ -96,6 +101,8 @@ class MacUpdateTests(unittest.TestCase):
             backup = update.apply(state, self.new_files, self.dist)
         files, digest = update.read_asar(self.app / update.APP_FILES[0])
         self.assertEqual(files['gmssh-workspace.js'], b'new-workspace')
+        for name, body in update.native_entry_resources(self.new_files).items():
+            self.assertEqual(files[name], body, name)
         self.assertEqual(files['launcher-config.json'], self.files['launcher-config.json'])
         self.assertEqual(files['other.js'], b'original-wrapper')
         info = plistlib.loads((self.app / 'Contents/Info.plist').read_bytes())
@@ -109,6 +116,16 @@ class MacUpdateTests(unittest.TestCase):
         self.assertTrue((self.site / self.dist / 'METADATA').is_file())
         with update.update_lock(self.prefix):
             pass
+
+    def test_incomplete_native_entry_payload_is_rejected_before_modifying_the_old_app(self):
+        for source in [update.PACKAGE + '/' + name for name in update.NATIVE_ENTRY_MODULES] + [
+                update.PACKAGE + '/desktop_web/' + name for name in update.NATIVE_ENTRY_ASSETS]:
+            incomplete = {name: body for name, body in self.new_files.items() if name != source}
+            with self.subTest(missing=source), patch.object(update, 'run', side_effect=self.fake_run):
+                with self.assertRaisesRegex(ValueError, '缺少完整'):
+                    update.apply(self.state, incomplete, self.dist)
+            self.assert_restored()
+            self.assertFalse((self.prefix / '.gmssh-updates').exists())
 
     def test_sign_failure_restores_signature_executable_app_and_runtime_bytes(self):
         self.fail_signing = True

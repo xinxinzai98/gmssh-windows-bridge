@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — opt-in native RustDesk entry
+
+- Hand explicitly configured Windows devices to the installed Mac RustDesk client using a credential-free URI. Bind targets to exact device IDs and peer/account/controller identities; keep unconfigured devices embedded, terminal access intact, and refresh/restore free of external launches.
+- Include the native entry module and frontend in initial ASAR builds and selectively refresh those resources with the existing reversible a38 Mac updater. Preserve vendor resources, connection configuration, identity/signature checks and rollback; this does not expand its supported source versions.
+
 ## 0.4.0a40 — a38 updater compatibility repair
 
 - Support in-place updates of the specifically identified `local.gmssh.windows.launcher.preview.unlock225` a38 app alongside the standard identifier. Keep both identifiers unchanged, distinguish unsupported versions from unsupported identifiers, and check the recoverable runtime metadata and executable UUID before updating. Preserve signature/ASAR checks and restore the original application and runtime if signing changes its identity.
