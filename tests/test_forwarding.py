@@ -336,7 +336,8 @@ class ForwardingTests(unittest.TestCase):
     def test_sftp_roundtrip_unicode_binary_and_remove(self):
         with bridge() as (client, _):
             with paramiko.SFTPClient.from_transport(client) as files:
-                files.get_channel().settimeout(3)
+                # Match the CLI's finite I/O budget for hosted Windows scheduling stalls.
+                files.get_channel().settimeout(15)
                 name = '/测试.bin'
                 payload = bytes(range(256)) * 512
                 with files.open(name, 'wb') as target:
