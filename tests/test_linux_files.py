@@ -14,7 +14,8 @@ class LinuxFileTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        self.host = SSHFixture(self.root)
+        # Exercise Windows-safe storage on every host without changing POSIX wire names.
+        self.host = SSHFixture(self.root, portable_names=True)
         self.addCleanup(self.host.close)
         self.node = dict(host='127.0.0.1', port=self.host.port, username='fixture', authType='pass', authValue='synthetic-password', peer=fingerprint(self.host.key))
 
@@ -51,7 +52,7 @@ class LinuxFileTests(unittest.TestCase):
             peer.call('write', {'offset': offset, 'length': len(chunk)})
             peer.write(chunk)
         peer.call('finish-upload', {})
-        self.assertEqual((self.root/target[1:]).read_bytes(), body)
+        self.assertEqual(self.host.local(target).read_bytes(), body)
         self.assertTrue(peer.call('upload-status', options)['completed'])
         self.assertIn(target[1:], [e['name'] for e in peer.listing('/')['entries']])
         peer.call('prepare-download', dict(path=target, peer=self.node['peer'], expected=None, offset=0, prefixSha256=EMPTY_HASH))
@@ -81,8 +82,8 @@ class LinuxFileTests(unittest.TestCase):
         self.assertEqual(len(self.host.auth), 1)
 
     def test_no_symlink_navigation_and_no_dot_segments(self):
-        (self.root/'folder').mkdir()
-        (self.root/'link').symlink_to(self.root/'folder')
+        self.host.local('/folder').mkdir()
+        self.host.local('/link').symlink_to(self.host.local('/folder'))
         peer = self.peer()
         self.assertEqual([e['name'] for e in peer.listing('/')['entries']], ['folder'])
         for target in ['/link', '/link/sub']:

@@ -14,6 +14,19 @@ from tools.build_windows_connect import source_digest
 
 
 class ShareBundleTests(unittest.TestCase):
+    def test_windows_guides_ignore_the_host_default_text_encoding(self):
+        root = Path(__file__).resolve().parents[1]
+        original = Path.read_text
+        def legacy_read_text(path, *args, **kwargs):
+            if not args and kwargs.get('encoding') is None:
+                kwargs['encoding'] = 'cp1252'
+            return original(path, *args, **kwargs)
+        with patch.object(Path, 'read_text', legacy_read_text):
+            for public, guide in ((False, 'windows-first-run.md'), (True, 'getting-started.md')):
+                with self.subTest(guide=guide):
+                    files = windows_source_files(root, public_release=public)
+                    self.assertEqual(files['README.txt'].decode('utf-8-sig'), original(root/'docs'/guide, encoding='utf-8'))
+
     def test_release_versions_and_complete_wheel_contents_are_checked(self):
         root=Path(__file__).resolve().parents[1];files=public_files(root);version=release_version(files)
         with self.assertRaisesRegex(ValueError,'Project version'):

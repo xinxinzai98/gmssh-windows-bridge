@@ -2,10 +2,10 @@
 param([string]$ChecksSource, [string]$RuntimeSource)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
-if (-not $ChecksSource) { $ChecksSource=Get-Content (Join-Path $root 'gmssh_windows_bridge\setup-checks.ps1') -Raw -Encoding UTF8 }
 if (-not $RuntimeSource) { $RuntimeSource=Get-Content (Join-Path $root 'gmssh_windows_bridge\install-vc-runtime.ps1') -Raw -Encoding UTF8 }
 function Assert($Ok,[string]$Message) { if (-not $Ok) { throw $Message } }
-. ([scriptblock]::Create($ChecksSource))
+if ($ChecksSource) { . ([scriptblock]::Create($ChecksSource)) }
+else { . (Join-Path $root 'gmssh_windows_bridge\setup-checks.ps1') }
 function Get-ItemProperty { param($Path,$ErrorAction) [pscustomobject]@{Installed=1;Version=$global:GMSSHRuntimeVersion} }
 function Test-Path { param($Path) -not $global:GMSSHRuntimeMissingDll }
 $global:GMSSHRuntimeVersion='v14.51.36247.0';$global:GMSSHRuntimeMissingDll=$false

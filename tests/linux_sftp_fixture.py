@@ -11,16 +11,25 @@ import threading
 import paramiko
 
 
+def local_path(root, name, portable_names):
+    parts = [part for part in name.split('/') if part]
+    if '..' in parts:
+        raise PermissionError(errno.EACCES, 'synthetic denied')
+    # Windows cannot store POSIX names such as "report:?.bin" directly.
+    # Keep the wire names intact and use reversible, distinct backing names.
+    if portable_names:
+        parts = ['entry-' + part.encode('utf-8').hex() for part in parts]
+    return Path(root).joinpath(*parts)
+
+
 class Store(paramiko.SFTPServerInterface):
-    def __init__(self, server, root):
+    def __init__(self, server, root, portable_names=False):
         super().__init__(server)
         self.root = Path(root)
+        self.portable_names = portable_names
 
     def local(self, name):
-        parts = name.split('/')
-        if '..' in parts:
-            raise PermissionError(errno.EACCES, 'synthetic denied')
-        return self.root / name.lstrip('/')
+        return local_path(self.root, name, self.portable_names)
 
     def perform(self, method, *args):
         try:
@@ -34,7 +43,7 @@ class Store(paramiko.SFTPServerInterface):
             result = []
             for file in self.local(name).iterdir():
                 value = paramiko.SFTPAttributes.from_stat(file.lstat())
-                value.filename = file.name
+                value.filename = bytes.fromhex(file.name[6:]).decode('utf-8') if self.portable_names else file.name
                 result.append(value)
             return result
         except OSError as error:
@@ -100,8 +109,9 @@ class Server(paramiko.ServerInterface):
 
 
 class SSHFixture:
-    def __init__(self, root):
+    def __init__(self, root, *, portable_names=os.name == 'nt'):
         self.root = root
+        self.portable_names = portable_names
         self.key = paramiko.RSAKey.generate(2048)
         self.user_key = paramiko.RSAKey.generate(2048)
         self.auth, self.transports, self.destinations = [], [], set()
@@ -112,6 +122,9 @@ class SSHFixture:
         self.port = self.socket.getsockname()[1]
         self.closed = False
         threading.Thread(target=self.accept, daemon=True).start()
+
+    def local(self, name):
+        return local_path(self.root, name, self.portable_names)
 
     def accept(self):
         while not self.closed:
@@ -125,7 +138,7 @@ class SSHFixture:
         transport = paramiko.Transport(sock)
         self.transports.append(transport)
         transport.add_server_key(self.key)
-        transport.set_subsystem_handler('sftp', paramiko.SFTPServer, Store, root=self.root)
+        transport.set_subsystem_handler('sftp', paramiko.SFTPServer, Store, root=self.root, portable_names=self.portable_names)
         server = Server(self)
         try:
             transport.start_server(server=server)

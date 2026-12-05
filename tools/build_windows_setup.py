@@ -25,7 +25,7 @@ def windows_source_files(root, monitor_only=False, public_release=False):
         if file.is_file():
             files['brand/' + file.name] = file.read_bytes()
     guide = 'getting-started.md' if public_release else 'windows-first-run.md'
-    files['README.txt'] = (root / 'docs' / guide).read_text().encode('utf-8-sig')
+    files['README.txt'] = (root / 'docs' / guide).read_text(encoding='utf-8').encode('utf-8-sig')
     for file in (source / 'third_party').iterdir():
         if not monitor_only or file.name == 'Go-LICENSE.txt':
             files['third-party-licenses/' + file.name] = file.read_bytes()
@@ -61,7 +61,7 @@ def build(output, installer=None, controller="LocalSubnet", openssh=None, engine
         raise ValueError("choose a new output path; existing bundles are preserved")
     root = Path(__file__).resolve().parents[1]
     source = root / "gmssh_windows_bridge"
-    manifest = json.loads((source / "windows-installers.json").read_text())
+    manifest = json.loads((source / "windows-installers.json").read_text(encoding='utf-8'))
     if openssh is None or hashlib.sha256(openssh.read_bytes()).hexdigest() != manifest['openssh']['sha256']:
         raise ValueError('include the pinned official offline OpenSSH MSI')
     if runtime_source == 'bundled' and (vcredist is None or hashlib.sha256(vcredist.read_bytes()).hexdigest() != manifest['vcredist']['sha256']):
@@ -75,7 +75,7 @@ def build(output, installer=None, controller="LocalSubnet", openssh=None, engine
             from .build_windows_connect import source_digest
         else:
             from build_windows_connect import source_digest
-        connect_manifest = json.loads((connect_helper / 'connect-payload.json').read_text())
+        connect_manifest = json.loads((connect_helper / 'connect-payload.json').read_text(encoding='utf-8'))
         helper = (connect_helper / 'gmssh-connect.exe').read_bytes()
         if (connect_manifest.get('filename') != 'gmssh-connect.exe' or connect_manifest.get('protocol') != 1
                 or connect_manifest.get('sourceSha256') != source_digest()
@@ -86,7 +86,7 @@ def build(output, installer=None, controller="LocalSubnet", openssh=None, engine
             raise ValueError('verify the original official RustDesk portable release')
         if engine is None:
             raise ValueError('extract the verified native engine before building the complete installer')
-        engine_manifest = json.loads((engine / 'engine-files.json').read_text())
+        engine_manifest = json.loads((engine / 'engine-files.json').read_text(encoding='utf-8'))
         if engine_manifest['source']['sha256'] != manifest['rustdesk']['sha256']:
             raise ValueError('desktop engine source differs from the pinned release')
         check_engine_files(engine_manifest['files'], manifest['rustdesk']['filesSha256'])
@@ -109,7 +109,7 @@ def build(output, installer=None, controller="LocalSubnet", openssh=None, engine
             bundle.writestr(name, content)
         for name, content in connect_files.items():
             bundle.writestr(name, content)
-        version = re.search(r'__version__\s*=\s*[\'"]([^\'"]+)', (source / '__init__.py').read_text()).group(1)
+        version = re.search(r'__version__\s*=\s*[\'"]([^\'"]+)', (source / '__init__.py').read_text(encoding='utf-8')).group(1)
         bundle.writestr("setup-config.json", json.dumps({"version": version, "controllerAddress": controller, "monitorOnly": monitor_only,
                                                       "preserveDesktop": preserve_desktop,
                                                       "expectedComputer": expected_computer, "runtimeSource": runtime_source}, indent=2))
