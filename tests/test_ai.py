@@ -348,11 +348,12 @@ class AITests(unittest.TestCase):
         self.assertTrue(restored['ok']); self.assertEqual((self.remote/'config.txt').read_bytes(), original)
 
     def test_replacement_rejects_missing_or_ambiguous_including_overlapping_text(self):
-        for source, old, code in [('a=1\na=1\n', 'a=1', 'TEXT_NOT_UNIQUE'), ('aaa', 'aa', 'TEXT_NOT_UNIQUE'), ('name=one', 'name=two', 'TEXT_NOT_FOUND')]:
+        for source, old, code in [('a=1\na=1\n', 'a=1', 'TEXT_NOT_UNIQUE'), ('a=1\r\na=1\r\n', 'a=1', 'TEXT_NOT_UNIQUE'), ('aaa', 'aa', 'TEXT_NOT_UNIQUE'), ('name=one', 'name=two', 'TEXT_NOT_FOUND')]:
             with self.subTest(source=source):
-                (self.remote/'config.txt').write_text(source)
-                result = self.call('files_replace', path='C:/config.txt', oldText=old, newText='new', expectedSha256=ai_files.digest(source.encode()))
-                self.assertEqual(result['error']['code'], code); self.assertEqual((self.remote/'config.txt').read_text(), source)
+                raw = source.encode('utf-8')
+                (self.remote/'config.txt').write_bytes(raw)
+                result = self.call('files_replace', path='C:/config.txt', oldText=old, newText='new', expectedSha256=ai_files.digest(raw))
+                self.assertEqual(result['error']['code'], code); self.assertEqual((self.remote/'config.txt').read_bytes(), raw)
                 self.assertEqual(len(list(self.remote.iterdir())), 1)
 
     def test_create_verifies_new_content_and_never_overwrites_existing_or_racing_target(self):
@@ -380,7 +381,7 @@ class AITests(unittest.TestCase):
         reply = self.call('files_create', path='C:/new.txt', content='new 中文')
         self.assertEqual(reply['error']['code'], 'CREATE_OUTCOME_UNKNOWN')
         self.assertEqual(reply['error']['recovery']['path'], 'C:/new.txt')
-        self.assertEqual((self.remote/'new.txt').read_text(), 'new 中文')
+        self.assertEqual((self.remote/'new.txt').read_bytes(), 'new 中文'.encode('utf-8'))
         self.assertEqual(reply['error']['recovery']['expectedSha256'], ai_files.digest('new 中文'.encode()))
 
     def test_file_operations_over_real_disposable_ssh_sftp(self):

@@ -37,7 +37,8 @@ try {
         $script:mode=$case;$script:reads=0;$script:saves=0;$script:progress=$null;$script:notices=@();$script:secrets=@();$caught=$null
         try{Enable-GMSSHExistingCredentials $fixture $fixture}catch{$caught=$_.Exception}
         if($case -eq 'success'){
-            Assert ($null -eq $caught -and $script:notices.Count -eq 1) 'Successful save has no explicit confirmation'
+            Assert ($null -eq $caught) ('Successful save raised: '+$caught.Message)
+            Assert ($script:notices.Count -eq 1) 'Successful save has no explicit confirmation'
             Assert ($script:notices[0].title -match '已更新' -and $script:notices[0].icon -eq 'Information') 'Successful result is unclear'
         } else {
             Assert ($null -ne $caught -and $script:notices.Count -eq 0) 'Failed or cancelled action falsely announced success'
