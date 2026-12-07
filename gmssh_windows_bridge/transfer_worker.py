@@ -72,9 +72,11 @@ class Peer:
         u=urlsplit(value['url'])
         if u.scheme!='http' or u.hostname not in {'127.0.0.1','localhost','::1'} or not u.port or u.path!='/' or u.username or u.password or u.query or u.fragment or not valid_access_token(value['token']):raise StreamError('INVALID_TRANSFER')
         deadline=time.monotonic()+STARTUP_TIMEOUT;reason='LOCAL_SERVICE_UNAVAILABLE';last_error=None;self.id=0
+        busy_seen=False
         while True:
             check();remaining=deadline-time.monotonic()
-            if remaining<=0:raise StreamError(reason) from last_error
+            # A late transport failure cannot invalidate explicit capacity feedback.
+            if remaining<=0:raise StreamError('LOCAL_SERVICE_BUSY' if busy_seen else reason) from last_error
             self.socket=None;ready=False
             try:
                 stage('local-connect')
@@ -86,7 +88,7 @@ class Peer:
                 if hello.get('type')=='operations_ready':ready=True;return
                 if hello.get('code')=='DesktopAccessError':raise StreamError('LOCAL_AUTH_FAILED')
                 if hello.get('code')!='OperationsUnavailable':raise StreamError('PROTOCOL_UNSUPPORTED')
-                reason='LOCAL_SERVICE_BUSY'
+                busy_seen=True
             except TimeoutError as error:reason='LOCAL_SERVICE_TIMEOUT';last_error=error
             except ConnectionClosed as error:reason='LOCAL_SERVICE_UNAVAILABLE';last_error=error
             except InvalidHandshake:raise StreamError('PROTOCOL_UNSUPPORTED') from None
