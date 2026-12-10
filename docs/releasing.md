@@ -1,17 +1,28 @@
 # 发布检查
 
-## 0.4.0a45 P1 Alpha 候选
+## v0.4.0a45 P1 Alpha 预发布
 
-当前整理对象为 **0.4.0a45 P1 Alpha 候选（未发布）**，基于已合入 T1–T4 的 `main@b184b9e4`。本轮只在工作分支统一版本与文档，在隔离临时目录构建 wheel、Mac ZIP 与公开源码 ZIP，并检查 RECORD、SHA-256、完整资源和路径；不推送、不建 PR/tag/Release、不构建 Windows 安装器或操作设备。两种既有 a38 来源继续受原位更新、指纹及回滚保护；具体范围见[候选说明](release-0.4.0a45.md)。
+本版按 **v0.4.0a45 Alpha 预发布** 交付 Mac 安装 ZIP、wheel、公开源码 ZIP、`README.txt` 和 `SHA256SUMS`，**不包含 Windows a45 `.exe`**。实际发布状态与附件见 [v0.4.0a45 发布页](https://github.com/xinxinzai98/gmssh-windows-bridge/releases/tag/v0.4.0a45)，功能与验收范围见[预发布说明](release-0.4.0a45.md)。既有两个 a38 Mac 来源、身份、指纹及回滚保护保持不变；云端构建不能代替 Mac 原生验收。
 
-普通使用者入口见[安装与接入](getting-started.md)。源码留在 Git；可执行安装包、源码 ZIP、wheel 与 SHA-256 清单放到 GitHub 的Alpha 预发布 Release。未来获授权发布时，范围只包含项目源码目录和新构建的通用附件，保留开发者现有环境。
+普通使用者入口见[安装与接入](getting-started.md)。通用附件由 `.github/workflows/release-bundle.yml` 手动生成，避免依赖开发机上传；本次工作流准备 PR 不自动创建 tag 或 Release。
+
+### 手动构建与发布
+
+工作流合入默认分支后，在 Actions 的 **Release bundle → Run workflow** 中：
+
+1. 填写必需的字符串 `tag`，如 `v0.4.0a45`。它必须与源码 `gmssh_windows_bridge.__version__` 严格满足 `tag == "v" + version`，并存在对应的 `docs/release-<version>.md`；构建提交也必须与触发 SHA 一致。
+2. `publish_prerelease` 默认 **false**：仅重建并核对 Web 镜像，从干净公开源码构建 wheel，隔离安装后检查版本，导出五个文件并校验 SHA-256。成功的五件套始终上传为 Actions artifact，尚不创建 tag 或 Release。
+3. 正式预发布时从 `main` 运行，显式设 `publish_prerelease=true`。发布步骤再次检查 ref 精确为 `refs/heads/main`，且远端 tag 尚不存在；查询失败也停止。只有所有构建、校验与 artifact 上传成功后，才以触发的 `$GITHUB_SHA` 为目标创建 Pre-release，并使用版本说明和五个明确文件路径上传。
+
+运行环境固定为 `ubuntu-latest`、Python 3.13、Node 22；工作流仅 `workflow_dispatch` 触发，不随 push、PR 或 tag 自动运行，也不改现有 `tests.yml`。`contents: write` 和发布步骤的内置 `github.token` 用于创建预发布及附件，无需外部发布密钥。同一 tag 的运行串行排队，已有 tag 不覆盖；失败时先检查 run 日志与 artifact，不重命名历史附件继续发布。源码 CI、手动打包 run 和真实设备验收分别记录。
+
 
 - `tools/build_share_bundle.py` 从允许的源码目录创建导出包，排除用户配置、密钥、数据库、日志、应用副本和构建缓存。它检查开发者绝对路径、私钥格式和访问令牌格式；可用仓库外的私有字符串清单进一步检查已知设备信息。检查不代替人工审查。
 - Mac ZIP 只包含本项目 wheel、首装／更新命令、依赖版本和说明。现有 0.4.0a38 更新复用其独立环境，备份自有组件、增强 ASAR、签名资源与主程序后替换，保留配置、原版资源和 UUID；失败恢复旧内容。使用者本机生成的 `.app` 属于安装结果，不作为通用附件。
 - 公共 Windows 包使用 `--public-release --runtime-source microsoft`，强制 `LocalSubnet`、无指定电脑或预设设备模式，且不捆绑 VC++ 安装文件。0.4.0a33 在运行时核对既有服务后提供保留接入；保留模式不安装运行库。新装时已满足要求的运行库直接复用，否则从固定微软 HTTPS 地址获取并核对 SHA-256 和签名。
 - 未取得对应许可时不发布完整原版 GMSSH Mac 程序。0.4.0a34 固定使用 RustDesk `1.5.1+68` nightly 引擎，保持原文件，旁边提供 [AGPL-3.0](https://github.com/rustdesk/rustdesk/blob/53996e3c404ea5083df0775057e4149e49102084/LICENCE) 与[对应源码和构建说明](https://github.com/rustdesk/rustdesk/tree/53996e3c404ea5083df0775057e4149e49102084)，包括引用的子模块。微软运行库的[再分发限制](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files)是公共包改用官方获取的原因。
 
-本轮 Mac / wheel / 源码候选导出（wheel 先从干净公开源码副本构建，输出目录必须是仓库外的新目录）：
+Mac / wheel / 源码本地导出（wheel 先从干净公开源码副本构建，输出目录必须是仓库外的新目录）：
 
 ```bash
 python tools/build_share_bundle.py --check-only
@@ -86,10 +97,10 @@ python -I -m gmssh_windows_bridge --version
 
 CI 的 Linux Go 任务还会安装本项目的 Python 桌面依赖，并运行 `python tests/ai_controller_integration.py --go go`，检查真实固定证书 HTTPS 上的两端协议。它只启动本机回环夹具，使用临时合成文件和授权，不连接设备、不读取钥匙串，也不代替 Windows 图形流程或设备权限撤销的验收。
 
-## 候选交付清单
+## v0.4.0a45 交付清单
 
 - `GMSSH-Mac-Setup-0.4.0a45.zip`：本项目 wheel、首装／更新命令、固定依赖和使用说明；不包含完整 App 或设备配置。首装入口保留已有同名 App，更新入口仅支持现有 0.4.0a38 独立增强端。
-- `GMSSH-Source-0.4.0a45.zip`、同版本 wheel、说明和 `SHA256SUMS`：从允许的源码边界导出，逐项核对版本及内容。
-- 本轮候选自检不构建新 Windows 安装器；不得将历史 Windows 附件重命名为 a45。重新发布 Windows 安装器时，另按上方两端依赖和原生验收流程构建核验。
+- `GMSSH-Source-0.4.0a45.zip`、同版本 wheel、`README.txt` 和 `SHA256SUMS`：从允许的源码边界导出，逐项核对版本及内容。
+- 本版暂不包含 Windows a45 安装器；不得将历史 Windows 附件重命名为 a45。重新发布 Windows 安装器时，另按上方两端依赖和原生验收流程构建核验。
 
-从干净源码目录重建 Web 资源，核对其与提交候选相同，再构建 wheel 和 Windows helper。安装器与源码、离线组件、桌面引擎及隐私检查都通过后，才把附件列为本地可交付候选。源码改动后须重新导出，不能只换旧文件名或校验值。提交、推送、创建标签与 Release 仍按各自授权执行；a45 本轮没有触发远端 CI；此前主线绿色运行不能记为本次候选 CI 通过。
+Mac 发布流程只从干净公开源码构建本项目 wheel 和五件套，核对其与触发提交一致。新的 Windows helper／安装器、离线组件和桌面引擎须单独完成构建与原生验收后再考虑交付。源码改动后重新导出，不只替换旧文件名或校验值；公开发布必须明确选择发布参数，实际结果以 Actions run、目标 tag 与 Release 附件回读为准。

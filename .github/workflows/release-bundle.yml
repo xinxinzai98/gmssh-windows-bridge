@@ -1,0 +1,153 @@
+name: Release bundle
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Version tag matching the package, for example v0.4.0a45
+        required: true
+        type: string
+      publish_prerelease:
+        description: Create the GitHub Pre-release after building and checking artifacts
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-bundle-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set build directories
+        run: |
+          echo "GMSSH_CLEAN_SOURCE=$RUNNER_TEMP/gmssh-clean-src" >> "$GITHUB_ENV"
+          echo "GMSSH_WHEEL_DIR=$RUNNER_TEMP/gmssh-wheel" >> "$GITHUB_ENV"
+          echo "GMSSH_SMOKE_ENV=$RUNNER_TEMP/gmssh-release-runtime" >> "$GITHUB_ENV"
+          echo "GMSSH_BUNDLE_DIR=$RUNNER_TEMP/gmssh-release-bundle" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: desktop-web/package-lock.json
+      - name: Rebuild and verify the committed web mirror
+        run: |
+          npm --prefix desktop-web ci --ignore-scripts
+          npm --prefix desktop-web run build
+          git diff --exit-code -- gmssh_windows_bridge/desktop_web
+      - name: Check version tag and public source
+        id: version
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          import re
+          from gmssh_windows_bridge import __version__
+
+          if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:(?:a|b|rc)[0-9]+)?', __version__):
+              raise SystemExit('Unsupported package version format')
+          if os.environ['TAG'] != 'v' + __version__:
+              raise SystemExit('tag must exactly match v' + __version__)
+          if not Path('docs/release-' + __version__ + '.md').is_file():
+              raise SystemExit('Versioned release notes are missing')
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+              output.write('version=' + __version__ + '\n')
+          PY
+          python tools/build_share_bundle.py --check-only
+      - name: Export clean public source
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from tools.build_share_bundle import public_files
+
+          destination = Path(os.environ['GMSSH_CLEAN_SOURCE'])
+          destination.mkdir()
+          for name, body in public_files(Path.cwd()).items():
+              target = destination / name
+              target.parent.mkdir(parents=True, exist_ok=True)
+              target.write_bytes(body)
+              target.chmod(0o755 if name.endswith('.command') else 0o644)
+          PY
+      - name: Build wheel and verify an isolated installation
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          cd "$GMSSH_CLEAN_SOURCE"
+          python -m pip wheel . --no-deps --wheel-dir "$GMSSH_WHEEL_DIR"
+          wheel="$GMSSH_WHEEL_DIR/gmssh_windows_bridge-${VERSION}-py3-none-any.whl"
+          python -m venv "$GMSSH_SMOKE_ENV"
+          "$GMSSH_SMOKE_ENV/bin/python" -m pip install "$wheel"
+          cd "$RUNNER_TEMP"
+          actual_version="$("$GMSSH_SMOKE_ENV/bin/python" -I -m gmssh_windows_bridge --version)"
+          test "$actual_version" = "$VERSION"
+          "$GMSSH_SMOKE_ENV/bin/python" -I -m gmssh_windows_bridge --help
+          "$GMSSH_SMOKE_ENV/bin/python" -I -c 'import sys; from pathlib import Path; import gmssh_windows_bridge as bridge; assert Path(bridge.__file__).is_relative_to(Path(sys.prefix))'
+      - name: Build and checksum the five release files
+        id: bundle
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          python tools/build_share_bundle.py \
+            --wheel "$GMSSH_WHEEL_DIR/gmssh_windows_bridge-${VERSION}-py3-none-any.whl" \
+            --output "$GMSSH_BUNDLE_DIR"
+          cd "$GMSSH_BUNDLE_DIR"
+          sha256sum -c SHA256SUMS
+      - name: Upload the checked release bundle
+        if: ${{ always() && steps.bundle.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle-${{ inputs.tag }}
+          if-no-files-found: error
+          path: |
+            ${{ env.GMSSH_BUNDLE_DIR }}/GMSSH-Mac-Setup-${{ steps.version.outputs.version }}.zip
+            ${{ env.GMSSH_BUNDLE_DIR }}/GMSSH-Source-${{ steps.version.outputs.version }}.zip
+            ${{ env.GMSSH_BUNDLE_DIR }}/gmssh_windows_bridge-${{ steps.version.outputs.version }}-py3-none-any.whl
+            ${{ env.GMSSH_BUNDLE_DIR }}/README.txt
+            ${{ env.GMSSH_BUNDLE_DIR }}/SHA256SUMS
+      - name: Publish the Pre-release on main only
+        if: ${{ success() && inputs.publish_prerelease == true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo 'Pre-release publication requires refs/heads/main' >&2
+            exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG"; then
+            echo 'The requested tag already exists; nothing was published' >&2
+            exit 1
+          else
+            status=$?
+            if [[ "$status" -ne 2 ]]; then
+              exit "$status"
+            fi
+          fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --prerelease --target "$GITHUB_SHA" \
+            --title "$TAG · Mac 增强端与 P1 收口 Alpha" \
+            --notes-file "docs/release-${VERSION}.md" \
+            "$GMSSH_BUNDLE_DIR/GMSSH-Mac-Setup-${VERSION}.zip" \
+            "$GMSSH_BUNDLE_DIR/GMSSH-Source-${VERSION}.zip" \
+            "$GMSSH_BUNDLE_DIR/gmssh_windows_bridge-${VERSION}-py3-none-any.whl" \
+            "$GMSSH_BUNDLE_DIR/README.txt" \
+            "$GMSSH_BUNDLE_DIR/SHA256SUMS"
