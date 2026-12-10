@@ -96,10 +96,12 @@ function Get-GMSSHRemovalPlan([string]$ProgramRoot,[string]$DataRoot) {
     $connection=Get-Content -LiteralPath (Join-Path $DataRoot 'connection.json') -Raw|ConvertFrom-Json
     $account=Get-LocalUser -Name $state.username -ErrorAction Stop
     $sid=ConvertTo-GMSSHUserSid $account.SID
-    $expectedSid=if($state.installationMode -ceq 'preserve-existing'){$state.accountSid}else{$state.managedAccountSid}
     if($state.computer -ine [Environment]::MachineName -or $connection.computer -ine $state.computer -or
-        $state.username -cne $connection.username -or ($expectedSid -and $expectedSid -cne $sid)){throw '电脑或账号身份变化，未执行卸载。'}
-    $managed=[bool]($state.username -ceq 'gmssh' -and $state.managedAccountSid -ceq $sid -and $state.installationMode -cne 'preserve-existing')
+        $state.username -cne $connection.username -or $state.username -cne $account.Name -or
+        ($state.installationMode -ceq 'preserve-existing' -and -not $state.accountSid) -or
+        ($state.accountSid -and $state.accountSid -cne $sid) -or
+        ($state.managedAccountSid -and ($state.username -cne 'gmssh' -or $state.managedAccountSid -cne $sid))){throw '电脑或账号身份变化，未执行卸载。'}
+    $managed=[bool]($state.username -ceq 'gmssh' -and $state.managedAccountSid -ceq $sid)
     $tray=Register-GMSSHTrayTask -ProgramRoot $ProgramRoot -TrayUserSid $state.trayUserSid -ValidateOnly
     if($tray -and (ConvertTo-GMSSHUserSid $tray.Principal.UserId) -cne $state.trayUserSid){throw '托盘任务用户不是原安装用户。'}
     $connect=Get-GMSSHConnectTask $ProgramRoot $DataRoot
@@ -146,7 +148,8 @@ function Get-GMSSHUninstallRecord([string]$ProgramRoot,[string]$DataRoot) {
     $record=Get-Content -LiteralPath $receipt -Raw|ConvertFrom-Json
     if($record.programRoot -ine $ProgramRoot -or $record.dataRoot -ine $DataRoot -or $record.computer -ine $marker.computer){throw '卸载备份属于其他安装。'}
     $account=Get-LocalUser -Name $record.username -ErrorAction Stop
-    if((ConvertTo-GMSSHUserSid $account.SID) -cne $record.accountSid){throw '卸载后账号身份已变化，已停止恢复。'}
+    if((ConvertTo-GMSSHUserSid $account.SID) -cne $record.accountSid -or $account.Name -cne $record.username -or
+        ($record.managedAccount -and $record.username -cne 'gmssh')){throw '卸载后账号身份已变化，已停止恢复。'}
     [pscustomobject]@{backup=$backup;plan=$record}
 }
 

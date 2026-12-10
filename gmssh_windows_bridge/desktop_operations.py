@@ -189,11 +189,11 @@ class OperationsSession:
         self.stream = FileStream(self)
         self.stream_request_id = None
 
-    def ssh(self):
+    def ssh(self, timeout=None):
         if self.client is None:
             if self.pool is None:
                 raise SSHPoolUnavailable()
-            self.lease, self.client = self.pool.acquire()
+            self.lease, self.client = self.pool.acquire(timeout=timeout)
         return self.client
 
     def files(self):
@@ -212,11 +212,7 @@ class OperationsSession:
         return self.sftp
 
     def ssh_nowait(self):
-        if self.client is None:
-            if self.pool is None:
-                raise SSHPoolUnavailable()
-            self.lease, self.client = self.pool.acquire(timeout=0)
-        return self.client
+        return self.ssh(timeout=0)
 
     def exists(self, path):
         try:
@@ -414,7 +410,8 @@ class OperationsSession:
             result = readonly_tools.diagnostics(self, self.config, run_command, SYSTEM_COMMAND)
             send_reply(self.websocket, request_id, ok=True, result=result)
         elif op == "system-info":
-            info = json.loads(run_command(self.ssh(), SYSTEM_COMMAND, self.timeout).decode("utf-8-sig"))
+            # Periodic sampling must report a missing monitor before the page times out.
+            info = json.loads(run_command(self.ssh_nowait(), SYSTEM_COMMAND, self.timeout).decode("utf-8-sig"))
             if not isinstance(info, dict) or set(info) != {"computer", "os", "version", "cpu", "cores", "memory", "uptime", "processes", "disks", "network"}:
                 raise OperationError("设备信息格式无效。")
             info["connection"] = connection_health(self.client, self.timeout)

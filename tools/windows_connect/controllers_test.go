@@ -442,9 +442,10 @@ func TestRevocationClosesOnlySelectedControllersAndCancelsCommands(t *testing.T)
 	case <-time.After(time.Second):
 		t.Fatal("revocation did not cancel active command")
 	}
+	// Each session closes asynchronously; command completion does not order desktop cleanup.
 	select {
 	case <-firstConnection.done:
-	default:
+	case <-time.After(time.Second):
 		t.Fatal("selected desktop stayed connected")
 	}
 	select {

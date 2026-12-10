@@ -30,6 +30,33 @@ if(process.platform==='win32')test('native volume save grants',{skip:'Mac/Unix c
  test('altered compatibility-copy bytes are rejected without overwriting them',async()=>{
   const c=context(true);try{c.m.spawnWorker=worker(true,"import os,time;original=os.pwrite;os.pwrite=lambda *a:(time.sleep(.003),original(*a))[1]");const j=prepare(c,16*1024**2);await c.m.resume(id,j.id);await until(()=>j.copyBytes>0);await c.m.pause(id,j.id);const fd=fs.openSync(j.local.target,'r+');fs.writeSync(fd,Buffer.from('bad!'),0,4,0);fs.closeSync(fd);await resume(c,j);assert.equal(j.status,'failed');assert.equal(j.code,'HASH_MISMATCH');assert.ok(fs.existsSync(j.local.part));const head=Buffer.alloc(4),check=fs.openSync(j.local.target,'r');fs.readSync(check,head,0,4,0);fs.closeSync(check);assert.equal(head.toString(),'bad!');}finally{await c.cleanup();}
  });
+ test('a reopened compatibility copy can save under a new name while retaining its old partial destination',async()=>{
+  const c=context(true);let restored;try{
+   c.m.spawnWorker=worker(true,"import os,time;original=os.pwrite;os.pwrite=lambda *a:(time.sleep(.003),original(*a))[1]");const j=prepare(c,16*1024**2);await c.m.resume(id,j.id);await until(()=>j.copyBytes>0);await c.m.pause(id,j.id);
+   const old=j.local.target,part=j.local.part,oldHash=digest(old),oldSize=fs.statSync(old).size;assert.ok(oldSize>0&&oldSize<j.size);await c.m.shutdown();
+   c.selection.save=path.join(c.folder,'另存-恢复.bin');restored=new FileTasks({root:c.m.root,python,spawnWorker:worker(true),resolveBinding:async()=>{throw Error('completed download must stay offline');},pickSave:c.m.pickSave,pickOpen:c.m.pickOpen});
+   await restored.resume(id,j.id);await until(()=>!restored.running);const job=restored.jobs[0];assert.equal(job.status,'done',job.code);assert.equal(job.commitMethod,'copy');assert.equal(digest(c.selection.save),j.sha256);assert.equal(fs.statSync(old).size,oldSize);assert.equal(digest(old),oldHash);assert.equal(fs.existsSync(part),false);
+  }finally{await restored?.shutdown();await c.cleanup();}
+ });
+ test('changing a compatibility-copy name never reuses its old destination grant to overwrite an existing file',async()=>{
+  const c=context(true);try{
+   const j=prepare(c,12),old=j.local.target;fs.writeFileSync(old,'test');let fd=fs.openSync(old,'r');try{j.local.copyProof=proof(fd);}finally{fs.closeSync(fd);}c.m.save();
+   c.selection.save=path.join(c.folder,'existing.bin');fs.writeFileSync(c.selection.save,'keep unrelated');await resume(c,j);assert.equal(j.status,'failed');assert.equal(j.code,'CONFLICT');assert.equal(fs.readFileSync(c.selection.save,'utf8'),'keep unrelated');assert.equal(fs.readFileSync(old,'utf8'),'test');assert.ok(fs.existsSync(j.local.part));
+  }finally{await c.cleanup();}
+ });
+ test('a compatibility copy resumes its verified prefix after its mount path changes',async()=>{
+  const c=context(true);let moved;try{
+   const j=prepare(c,12),old=c.folder;fs.writeFileSync(j.local.target,'test');let fd=fs.openSync(j.local.target,'r');try{j.local.copyProof=proof(fd);}finally{fs.closeSync(fd);}c.m.save();
+   moved=old+'-remounted';fs.renameSync(old,moved);c.selection.save=path.join(moved,path.basename(j.local.target));await resume(c,j);assert.equal(j.status,'done',j.code);assert.equal(j.commitMethod,'copy');assert.equal(digest(j.local.target),j.sha256);
+  }finally{await c.cleanup();if(moved)fs.rmSync(moved,{recursive:true,force:true});}
+ });
+ test('a relocated verified part starts a fresh compatibility copy when the previous target is absent',async()=>{
+  const c=context(true);try{
+   const j=prepare(c,12),old=j.local.target,originalPart=j.local.part;fs.writeFileSync(old,'test');let fd=fs.openSync(old,'r');try{j.local.copyProof=proof(fd);}finally{fs.closeSync(fd);}c.m.save();
+   const recovered=path.join(c.root,'recovered');fs.mkdirSync(recovered);fs.copyFileSync(originalPart,path.join(recovered,path.basename(originalPart)));c.selection.save=path.join(recovered,path.basename(old));await resume(c,j);
+   assert.equal(j.status,'done',j.code);assert.equal(j.commitMethod,'copy');assert.equal(digest(j.local.target),j.sha256);assert.equal(fs.readFileSync(old,'utf8'),'test');assert.ok(fs.existsSync(originalPart));
+  }finally{await c.cleanup();}
+ });
  test('directory flush unsupported still saves verified contents, and read-only volumes fail clearly',async()=>{
   const c=context();try{c.m.spawnWorker=worker(false,"import gmssh_windows_bridge.local_commit as c;c.sync_directory=lambda fd:False");const j=prepare(c,10);await resume(c,j);assert.equal(j.status,'done',j.code);assert.equal(j.directorySynced,false);}finally{await c.cleanup();}
   const d=context();try{d.m.spawnWorker=worker(false,"import errno,gmssh_windows_bridge.local_commit as c;c.rename_exclusive=lambda *a:(_ for _ in ()).throw(OSError(errno.EROFS,'synthetic read only'))");const j=prepare(d,10);await resume(d,j);assert.equal(j.code,'READ_ONLY_VOLUME');assert.ok(fs.existsSync(j.local.part));assert.equal(fs.existsSync(j.local.target),false);}finally{await d.cleanup();}

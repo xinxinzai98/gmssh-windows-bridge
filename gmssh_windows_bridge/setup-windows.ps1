@@ -8,13 +8,45 @@ param(
     [switch]$MonitorOnly,
     [switch]$TrayOnly,
     [switch]$PreserveDesktop,
-    [switch]$PreserveExisting
+    [switch]$PreserveExisting,
+    [switch]$CreateManagedAccount,
+    [switch]$PreserveFirewallState,
+    [switch]$NoUI
 )
 $ErrorActionPreference = 'Stop'
 $env:PSModulePath = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\Modules'
 $ProgressPreference = 'SilentlyContinue'
+if($NoUI){$WarningPreference='SilentlyContinue'}
 if ($env:OS -ne 'Windows_NT') { throw 'Run this setup on the intended Windows computer.' }
 if ($([Environment]::MachineName) -ine $ExpectedComputer) { throw 'Computer name does not match the intended device.' }
+if($NoUI -and (-not $PreserveExisting -or -not $CreateManagedAccount -or $MonitorOnly -or $TrayOnly -or
+    -not $PSBoundParameters.ContainsKey('ExpectedComputer') -or -not $PSBoundParameters.ContainsKey('TrayUserSid'))){
+    throw '无人值守入口仅允许明确目标和原托盘 SID 的新建专用账号保留安装。'
+}
+function Read-GMSSHManagedDeploymentSecrets {
+    $stream=$null;$reader=$null;$raw=$null;$value=$null
+    try{
+        try{
+            # Redirected/headless Windows PowerShell has no console code page.
+            $stream=[Console]::OpenStandardInput()
+            # Recognize only the UTF-8 preamble; never autodetect UTF-16/32.
+            $reader=[IO.StreamReader]::new($stream,[Text.UTF8Encoding]::new($true,$true),$false)
+            $raw=$reader.ReadLine()
+        }catch{throw '部署凭据输入格式无效。'}
+        finally{if($reader){$reader.Dispose()}elseif($stream){$stream.Dispose()}}
+        if(-not $raw -or [Text.Encoding]::UTF8.GetByteCount($raw) -gt 8192){throw '部署凭据输入格式无效。'}
+        try{$value=$raw|ConvertFrom-Json}catch{throw '部署凭据输入格式无效。'}
+        $names=@($value.PSObject.Properties.Name)
+        if($names.Count -ne 2 -or $names -cnotcontains 'newAccountPassword' -or $names -cnotcontains 'desktopPassword'){throw '部署凭据输入字段无效。'}
+        foreach($name in $names){
+            $text=$value.$name
+            if($text -isnot [string] -or $text.Length -lt $(if($name -eq 'newAccountPassword'){8}else{1}) -or $text.Length -gt 1024 -or $text -match '[\x00-\x1f\x7f]'){throw '部署凭据输入格式无效。'}
+        }
+        $account=ConvertTo-SecureString $value.newAccountPassword -AsPlainText -Force
+        try{$desktop=ConvertTo-SecureString $value.desktopPassword -AsPlainText -Force}catch{$account.Dispose();throw}
+        [pscustomobject]@{account=$account;desktop=$desktop}
+    }finally{$raw=$null;$value=$null;$text=$null}
+}
 $settingsPath = Join-Path $PSScriptRoot 'setup-config.json'
 if (Test-Path $settingsPath) {
     $settings = Get-Content $settingsPath -Raw | ConvertFrom-Json
@@ -26,6 +58,19 @@ if (Test-Path $settingsPath) {
 }
 if (-not $ControllerAddress) { $ControllerAddress = 'LocalSubnet' }
 if (-not $TrayUserSid) { $TrayUserSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
+. (Join-Path $PSScriptRoot 'setup-checks.ps1')
+try {
+    if($PreserveFirewallState){
+        if(-not $PreserveExisting -or -not $CreateManagedAccount -or $MonitorOnly -or $TrayOnly){throw 'PreserveFirewallState 仅允许显式的新建 gmssh 账号与保留服务组合。'}
+        # Forward the observed private peer as a literal across normal UAC elevation.
+        $ControllerAddress=Get-GMSSHFirewallControllerAddress $ControllerAddress
+    }
+} catch {
+    if($NoUI){[Console]::Write('{"status":"error","phase":"preflight","code":"GMSSH_FIREWALL_POLICY_INVALID"}');exit 1}
+    Add-Type -AssemblyName System.Windows.Forms
+    [void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'GMSSH Windows · 防火墙原状检查未通过')
+    exit 1
+}
 if ($ControllerAddress -ne 'LocalSubnet') {
     $controller = [Net.IPAddress]::Parse($ControllerAddress)
     if ($controller.GetAddressBytes().Length -ne 4) { throw 'Use LocalSubnet or one controller IPv4 address.' }
@@ -34,12 +79,15 @@ if ($ControllerAddress -ne 'LocalSubnet') {
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $admin) {
+    if($NoUI){throw '无人值守部署需要已正常授权的管理员会话，不自动提权。'}
     $arguments = '-NoProfile -STA -ExecutionPolicy Bypass -File "' + $PSCommandPath + '"' +
         ' -ExpectedComputer ' + $ExpectedComputer + ' -WindowsUser "' + $WindowsUser + '" -TrayUserSid ' + $TrayUserSid + ' -ControllerAddress ' + $ControllerAddress
     if ($MonitorOnly) { $arguments += ' -MonitorOnly' }
     if ($TrayOnly) { $arguments += ' -TrayOnly' }
     if ($PreserveDesktop) { $arguments += ' -PreserveDesktop' }
     if ($PreserveExisting) { $arguments += ' -PreserveExisting' }
+    if ($CreateManagedAccount) { $arguments += ' -CreateManagedAccount' }
+    if ($PreserveFirewallState) { $arguments += ' -PreserveFirewallState' }
     $elevated = Start-Process (Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe') -ArgumentList $arguments -Verb RunAs -Wait -PassThru
     exit $elevated.ExitCode
 }
@@ -53,7 +101,6 @@ $connectionPassword = $null
 $connectWarning = ''
 $dedicated = -not $MonitorOnly -and -not $TrayOnly -and -not $PreserveDesktop
 Add-Type -AssemblyName System.Windows.Forms
-. (Join-Path $PSScriptRoot 'setup-checks.ps1')
 function Save-ConnectionResult($Readiness) {
     $public = Get-GMSSHConnectionInfo
     $public | ConvertTo-Json -Depth 5 | Set-Content $connection -Encoding UTF8
@@ -69,22 +116,28 @@ function Save-ConnectionResult($Readiness) {
 }
 $exportHint = '连接文件和自检报告保存在 %ProgramData%\GMSSHWindowsBridge；也可从系统托盘复制连接信息。'
 try {
+    $peerAddress=''
+    $candidate=if($env:SSH_CONNECTION){($env:SSH_CONNECTION -split '\s+')[0]}elseif($ControllerAddress -ne 'LocalSubnet'){$ControllerAddress}else{''}
+    $peer=$null
+    if($candidate -and [Net.IPAddress]::TryParse($candidate,[ref]$peer)){$peerAddress=$peer.ToString()}
     if (-not $MonitorOnly -and -not $TrayOnly -and -not (Test-Path (Join-Path $reportDirectory 'agent.json')) -and
         -not $PreserveExisting -and (Get-Service sshd -ErrorAction SilentlyContinue)) {
-        if ([Windows.Forms.MessageBox]::Show("检测到已有 SSH 服务。可保留原 SSH、桌面服务、账号、密码、主机密钥和防火墙设置，添加 GMSSH 托盘与接入组件。`r`n不替换原服务；不满足兼容条件时只提示原因。", 'GMSSH Windows · 保留现有服务', 'OKCancel') -ne 'OK') { return }
+        if ([Windows.Forms.MessageBox]::Show("检测到已有 SSH 服务。将保留原 SSH、RustDesk、ToDesk 和原用户，新增 GMSSH 专用本地账号 gmssh。`r`n新账号密码与原 RustDesk 桌面密码分开；不改原用户密码、主机密钥、服务自启或原防火墙设置。", 'GMSSH Windows · 专用账号与保留服务', 'OKCancel') -ne 'OK') { return }
         $PreserveExisting = $true
+        $CreateManagedAccount = $true
     }
     if ($PreserveExisting) {
         if ($MonitorOnly -or $TrayOnly) { throw '保留现有服务模式不能与仅监控或仅托盘参数同时使用。' }
         $dedicated = $false; $PreserveDesktop = $true
-        if (-not $PSBoundParameters.ContainsKey('WindowsUser')) {
+        if($CreateManagedAccount){$WindowsUser='gmssh'}
+        elseif (-not $PSBoundParameters.ContainsKey('WindowsUser')) {
             $ownerAccount = @(Get-LocalUser | Where-Object { $_.SID.Value -ceq $TrayUserSid })
             if ($ownerAccount.Count -ne 1) { throw '原登录用户不是可核对的本地账号，请明确指定既有本地连接账号。' }
             $WindowsUser = $ownerAccount[0].Name
         }
     }
-    $plan = Get-GMSSHInstallPlan -SetupRoot $PSScriptRoot -Dedicated $dedicated -MonitorOnly ([bool]$MonitorOnly) -TrayOnly ([bool]$TrayOnly) -PreserveExisting ([bool]$PreserveExisting) -WindowsUser $WindowsUser
-    if ($plan -eq 'PreserveExisting') { $existingProfile = Get-GMSSHExistingServices -WindowsUser $WindowsUser }
+    $plan = Get-GMSSHInstallPlan -SetupRoot $PSScriptRoot -Dedicated $dedicated -MonitorOnly ([bool]$MonitorOnly) -TrayOnly ([bool]$TrayOnly) -PreserveExisting ([bool]$PreserveExisting) -WindowsUser $WindowsUser -CreateManagedAccount ([bool]$CreateManagedAccount) -PreserveFirewallState ([bool]$PreserveFirewallState) -FirewallControllerAddress $peerAddress
+    if ($plan -eq 'PreserveExisting' -and -not $CreateManagedAccount) { $existingProfile = Get-GMSSHExistingServices -WindowsUser $WindowsUser }
     if($plan -eq 'Uninstalled'){
         . (Join-Path $PSScriptRoot 'setup-maintenance.ps1');. (Join-Path $PSScriptRoot 'setup-uninstall.ps1')
         if([Windows.Forms.MessageBox]::Show("检测到已卸载的 GMSSH 和保留配置。将恢复程序并更新到 $($settings.version)，恢复原设备身份、授权和自启。`r`n原账号密码、用户文件、SSH 和独立 RustDesk 不变。",'GMSSH Windows · 重新安装','OKCancel') -ne 'OK'){return}
@@ -114,9 +167,43 @@ try {
         return
     }
 } catch {
+    if($NoUI){[Console]::Write('{"status":"error","phase":"preflight","code":"GMSSH_PREFLIGHT_FAILED"}');exit 1}
     $failureTitle = if ($plan -eq 'Existing') { '升级 / 修复未完成：' } elseif($plan -eq 'Uninstalled'){'重装恢复未完成：'} else { '安装前检查未通过：' }
     [void][Windows.Forms.MessageBox]::Show(($failureTitle + $_.Exception.Message + "`r`n本次未重设现有账号密码。"), 'GMSSH Windows')
     exit 1
+}
+if($CreateManagedAccount){
+    $newSecret=$null;$desktopSecret=$null;$managedPhase='managed-preserve'
+    try{
+        if(-not $PreserveExisting -or $plan -cne 'PreserveExisting'){throw '新增专用账号参数只适用于新的保留服务安装。'}
+        if($NoUI){
+            $managedPhase='managed-input'
+            $inputSecrets=Read-GMSSHManagedDeploymentSecrets
+            $newSecret=$inputSecrets.account;$desktopSecret=$inputSecrets.desktop;$inputSecrets=$null
+        }else{
+            $notice='将新增专用本地管理员账号 gmssh，保留原用户和全部原有服务。请设置新的 gmssh 密码，并验证现有 RustDesk 桌面口令；原口令均不修改。'
+            if($PreserveFirewallState){$notice+="`r`n防火墙配置文件将保持当前状态，包含原本关闭的项目。GMSSH 接入仅接受控制端 $peerAddress，依靠应用来源限制、TLS 与独立授权；不会开启或关闭原防火墙。"}
+            if([Windows.Forms.MessageBox]::Show($notice,'GMSSH Windows · 开始安装','OKCancel') -ne 'OK'){return}
+            . (Join-Path $PSScriptRoot 'credential-dialog.ps1')
+            $newSecret=Read-GMSSHPassword 'GMSSH Windows · 新专用账号' '请设置新建 gmssh 专用本地账号的密码，不是原 Windows 用户密码或 PIN。'
+            $desktopSecret=Read-GMSSHPassword 'GMSSH Windows · 保留桌面' '请输入现有 RustDesk 固定口令，仅验证并加密保存，不重置原密码。' $false $true
+        }
+        $managedPhase='managed-preserve'
+        $result=Install-GMSSHManagedPreserved -SetupRoot $PSScriptRoot -ProgramRoot $root -DataRoot $reportDirectory -ExpectedComputer $ExpectedComputer -TrayUserSid $TrayUserSid -ControllerAddress $ControllerAddress -SSHControllerAddress $peerAddress -AccountPassword $newSecret -DesktopPassword $desktopSecret -PreserveFirewallState:$PreserveFirewallState
+        if($NoUI){[Console]::Write((@{status='ok';result=$result}|ConvertTo-Json -Depth 6 -Compress))}
+        else{
+            $message=if($result.activationComplete -and $result.readyToPair){'专用账号与 GMSSH 接入已就绪。原 Windows 用户、SSH、RustDesk 和 ToDesk 保持原样。'}else{'专用账号与组件已安装，接入或自检仍需确认。原服务未操作；请保留现场，从托盘更新专用账号与桌面接入凭据。'}
+            [void][Windows.Forms.MessageBox]::Show($message,'GMSSH Windows · 安装结果')
+        }
+    }catch{
+        if($NoUI){
+            $code=if($managedPhase -ceq 'managed-input'){'GMSSH_MANAGED_INPUT_INVALID'}else{'GMSSH_MANAGED_PRESERVE_INCOMPLETE'}
+            [Console]::Write((@{status='error';phase=$managedPhase;code=$code}|ConvertTo-Json -Compress));exit 1
+        }
+        [void][Windows.Forms.MessageBox]::Show(('安装未完成：'+$_.Exception.Message),'GMSSH Windows')
+        exit 1
+    }finally{if($newSecret){$newSecret.Dispose()};if($desktopSecret){$desktopSecret.Dispose()}}
+    return
 }
 $description = "将安装局域网 SSH 和桌面后台服务，设置开机启动及 GMSSH 托盘。`r`n同一子网可访问本机 SSH 22 端口，登录账号为 $WindowsUser。`r`nWindows 账号密码不会更改。"
 if ($MonitorOnly) { $description = "只补装局域网 SSH，允许同一子网访问 22 端口，登录账号为 $WindowsUser。`r`n保留现有桌面密码和设置。" }

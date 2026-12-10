@@ -11,9 +11,11 @@ $data = Join-Path $fixture 'data'
 $owner = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $script:task = $null; $script:rule = $null; $script:changes = 0; $script:acls = @{}
 $script:accountSid = 'S-1-5-21-1-2-3-1004'
+$script:firewallProfiles=[ordered]@{Domain=$true;Private=$true;Public=$true}
 function Get-LocalUser { param($Name,$ErrorAction); [pscustomobject]@{Enabled=$true;SID=[pscustomobject]@{Value=$script:accountSid}} }
 function Set-Acl { param($LiteralPath,$AclObject); $script:acls[$LiteralPath]=$AclObject }
-function Get-NetFirewallProfile { param($PolicyStore); [pscustomobject]@{Enabled='True'} }
+function Get-NetFirewallProfile { param($PolicyStore,$ErrorAction);foreach($name in $script:firewallProfiles.Keys){[pscustomobject]@{Name=$name;Enabled=$script:firewallProfiles[$name]}} }
+function Set-NetFirewallProfile { $script:changes++;throw 'Firewall profile mutation forbidden' }
 function Get-NetFirewallRule { param($Name,$ErrorAction); $script:rule }
 function Get-NetFirewallPortFilter { process { [pscustomobject]@{Protocol='TCP';LocalPort='22257'} } }
 function Get-NetFirewallAddressFilter { process { [pscustomobject]@{RemoteAddress='LocalSubnet'} } }
@@ -45,9 +47,41 @@ try {
     @{computer=[Environment]::MachineName;username='gmssh';managedAccountSid=$script:accountSid;trayUserSid=$owner;unifiedPassword=$true} |
         ConvertTo-Json | Set-Content (Join-Path $data 'agent.json') -Encoding UTF8
     Assert ((Get-GMSSHConnectState $data).username -ceq 'gmssh') 'Managed account was not checked'
+    @{computer=[Environment]::MachineName;username='gmssh';managedAccountSid=$script:accountSid;accountSid=$script:accountSid;trayUserSid=$owner;unifiedPassword=$false;installationMode='preserve-existing'} |
+        ConvertTo-Json | Set-Content (Join-Path $data 'agent.json') -Encoding UTF8
+    Assert ((Get-GMSSHConnectState $data).installationMode -ceq 'preserve-existing') 'Owned preserved account was rejected'
+    $mixed=Get-Content (Join-Path $data 'agent.json') -Raw|ConvertFrom-Json
+    $mixed.accountSid='S-1-5-21-1-2-3-9999'
+    $mixed|ConvertTo-Json|Set-Content (Join-Path $data 'agent.json') -Encoding UTF8
+    Expect-Blocked {Get-GMSSHConnectState $data} 'Mismatched owned preserved SID was accepted'
+    $mixed.accountSid=$script:accountSid;$mixed.username='External User'
+    $mixed|ConvertTo-Json|Set-Content (Join-Path $data 'agent.json') -Encoding UTF8
+    Expect-Blocked {Get-GMSSHConnectState $data} 'External account claimed managed ownership'
+    @{computer=[Environment]::MachineName;username='gmssh';managedAccountSid=$script:accountSid;trayUserSid=$owner;unifiedPassword=$true} |
+        ConvertTo-Json | Set-Content (Join-Path $data 'agent.json') -Encoding UTF8
     $script:accountSid='S-1-5-21-1-2-3-9999'
     Expect-Blocked { Get-GMSSHConnectState $data } 'Changed account identity accepted'
     $script:accountSid='S-1-5-21-1-2-3-1004'
+    $agentPath=Join-Path $data 'agent.json';$defaultAgent=Get-Content $agentPath -Raw
+    $script:firewallProfiles.Private=$false
+    Expect-Blocked {Register-GMSSHConnectTask $program $data -ValidateOnly} 'Default ValidateOnly accepted a disabled firewall profile'
+    Expect-Blocked {Register-GMSSHConnectTask $program $data} 'Default task registration accepted a disabled firewall profile'
+    $preserved=@{computer=[Environment]::MachineName;username='gmssh';managedAccountSid=$script:accountSid;accountSid=$script:accountSid;trayUserSid=$owner;unifiedPassword=$false;installationMode='preserve-existing';managedSSHControllerAddress='10.20.30.40';preservedFirewall=(Get-GMSSHNewPreservedFirewall '10.20.30.40')}
+    $preserved|ConvertTo-Json -Depth 6|Set-Content $agentPath -Encoding UTF8
+    Register-GMSSHConnectTask $program $data -ValidateOnly|Out-Null
+    Assert ($script:changes -eq 0 -and -not $script:firewallProfiles.Private) 'Explicit ValidateOnly changed firewall state or rejected its policy'
+    $preserved.preservedFirewall.profiles.Private='False'
+    $preserved|ConvertTo-Json -Depth 6|Set-Content $agentPath -Encoding UTF8
+    Expect-Blocked {Register-GMSSHConnectTask $program $data -ValidateOnly} 'Malformed firewall policy reached ValidateOnly'
+    $preserved.preservedFirewall.profiles.Private=$false
+    $preserved|ConvertTo-Json -Depth 6|Set-Content $agentPath -Encoding UTF8
+    $script:firewallProfiles.Public=$false
+    Expect-Blocked {Register-GMSSHConnectTask $program $data} 'Profile drift reached task registration'
+    $script:firewallProfiles.Public=$true
+    Register-GMSSHConnectTask $program $data
+    Assert ($script:task.State -eq 'Running' -and -not $script:firewallProfiles.Private) 'Explicit task registration changed the preserved profile or did not start'
+    $script:task=$null;$script:rule=$null;$script:changes=0;$script:firewallProfiles.Private=$true
+    $defaultAgent|Set-Content $agentPath -Encoding UTF8
     Register-GMSSHConnectTask -ProgramRoot $program -DataRoot $data -ValidateOnly | Out-Null
     Assert ($script:changes -eq 0) 'Validation changed system state'
     Register-GMSSHConnectTask -ProgramRoot $program -DataRoot $data

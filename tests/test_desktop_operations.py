@@ -174,6 +174,44 @@ class DesktopOperationsTests(unittest.TestCase):
         with patch.object(sftp, "stat", return_value=SimpleNamespace(st_mode=stat.S_IFREG, st_size=MAX_FILE + 1)):
             with self.assertRaises(OperationError): session.request({"id": 4, "op": "download", "path": "C:/too-big.bin"})
 
+    def test_system_information_reports_missing_monitor_promptly_and_recovers(self):
+        pool = MonitorDesktopPool(21118, 2)
+        config = SimpleNamespace(access_token="s" * 43, timeout=1, monitor_pool=pool)
+        info = {"computer": "LAB-PC", "os": "Windows", "version": "10", "cpu": "CPU", "cores": 8,
+                "memory": 16 * 1024 ** 3, "uptime": 10, "processes": 30, "disks": [], "network": []}
+
+        def sample():
+            ws = FakeWebSocket([json.dumps({"token": config.access_token}),
+                                json.dumps({"id": 1, "op": "system-info"})])
+            finished = threading.Event()
+            def run():
+                try:
+                    handle_operations(config, ws, threading.BoundedSemaphore(1))
+                finally:
+                    finished.set()
+            worker = threading.Thread(target=run)
+            worker.start()
+            try:
+                self.assertTrue(finished.wait(0.5), "sampling waited for a missing monitoring session")
+            finally:
+                worker.join(timeout=3)
+            self.assertFalse(worker.is_alive())
+            return next(reply for reply in ws.replies() if reply.get("id") == 1)
+
+        with patch("gmssh_windows_bridge.desktop_operations.run_command", return_value=json.dumps(info).encode()) as query, \
+                patch("gmssh_windows_bridge.desktop_operations.connection_health", return_value={"state": "connected", "latencyMs": 1}):
+            self.assertEqual(sample()["code"], "SSHPoolUnavailable")
+            query.assert_not_called()
+            client = MagicMock()
+            pool.attach(client)
+            self.assertEqual(sample()["info"]["computer"], "LAB-PC")
+            query.assert_called_once_with(client, SYSTEM_COMMAND, 1)
+            self.assertEqual(pool.clients[client]["leases"], 0)
+            pool.detach(client)
+            self.assertEqual(sample()["code"], "SSHPoolUnavailable")
+            self.assertEqual(query.call_count, 1)
+            self.assertFalse(pool.clients)
+
     def test_system_information_uses_only_a_packaged_read_only_command(self):
         session, ws, _ = self.make_session()
         info = {"computer": "LAB-PC", "os": "Windows", "version": "10", "cpu": "CPU", "cores": 8,

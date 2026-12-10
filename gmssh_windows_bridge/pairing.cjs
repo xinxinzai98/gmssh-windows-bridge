@@ -59,6 +59,14 @@ function connectionText(connection, addresses=connection.addresses) {
   return JSON.stringify({...value,addresses:[...new Set(addresses)],wakeAdapters:(adapters||[]).map(({address,mac,prefixLength})=>({address,mac,prefixLength}))});
 }
 
+function nativeConnectionData(connection,monitorPort,password,details) {
+  // Local SSH authentication also waits for the upstream SSH or HTTPS grant.
+  const sshTimeout=Number.isInteger(details.sshTimeout)&&details.sshTimeout>0?details.sshTimeout:30;
+  return {name:details.name,ip:details.ip||'127.0.0.1',port:monitorPort,
+    userName:connection.username,authType:'pass',authValue:password,
+    groupId:details.groupId||'',desc:details.desc||'',sshTimeout,sudoPolicy:'skip'};
+}
+
 class PairingManager {
   constructor({root,python,legacy=[],reserved=[],keychain=false,startDevice,api,changed=async()=>{},inspect,port=availablePort}) {
     Object.assign(this,{root,legacy,reserved,keychain,startDevice,api,changed,port});
@@ -226,7 +234,7 @@ class PairingManager {
     const savedKnown=fs.existsSync(knownFile)?fs.readFileSync(knownFile):null;
     const recordIndex=managed?this.records.indexOf(managed):this.records.length;
     let replacement,edited=false,inserted=false;
-    const data={id:existing.machineId,name:original.name,ip:original.ip,port:existing.monitorPort,userName:connection.username,authType:'pass',authValue:password,groupId:original.groupId||'',desc:original.desc||'',sudoPolicy:'skip'};
+    const data={id:existing.machineId,...nativeConnectionData(connection,existing.monitorPort,password,original)};
     try {
       await oldBinding.stop();this.running.delete(old.id);
       replacement=await this.start(candidate);
@@ -245,7 +253,7 @@ class PairingManager {
         if(savedKnown!==null)fs.writeFileSync(knownFile,savedKnown,{mode:0o600});else if(fs.existsSync(knownFile))fs.unlinkSync(knownFile);
         if(managed)this.records[recordIndex]=old;else if(inserted)this.records.splice(this.records.indexOf(candidate),1);
         if(managed)await this.start(old);else this.legacy[this.legacy.indexOf(legacy)]=await this.startDevice(legacy);
-        if(edited){const restored=await this.api('/node/edit',data);if(![0,200].includes(restored.code))throw Error('原连接配置未确认恢复。');}
+        if(edited){const restored=await this.api('/node/edit',{...data,sshTimeout:original.sshTimeout??0});if(![0,200].includes(restored.code))throw Error('原连接配置未确认恢复。');}
       }catch{throw Error('地址切换未完成，原记录已保留；本地服务恢复也未完成，请重开客户端检查。');}
       throw Error('地址切换未完成，已保留原设备配置。'+error.message);
     }finally{data.authValue='';}
@@ -312,7 +320,7 @@ class PairingManager {
           if(![0,200].includes(detail.code)||!Number.isInteger(existing.monitorPort)||!match(detail.data)||typeof detail.data.name!=='string')throw Error('原连接的入口或账号不一致，已停止更新密码。');
           const original=detail.data;
           await resolvePassword();
-          const data={name:original.name,ip:original.ip,port:existing.monitorPort,userName:connection.username,authType:'pass',authValue:password,groupId:original.groupId||'',desc:original.desc||'',sudoPolicy:'skip'};
+          const data=nativeConnectionData(connection,existing.monitorPort,password,original);
           try{
             const tested=await this.api('/node/test',data);
             if(![0,200].includes(tested.code))throw Error('新连接密码认证未通过，原连接配置已保留。');
@@ -344,7 +352,8 @@ class PairingManager {
       await resolvePassword();
       const initial=connection.desktopAuth==='shared-ssh'?{password,remember:rememberDesktop}:null;
       {
-        const data={name:record.name,ip:'127.0.0.1',port:record.monitorPort,userName:connection.username,authType:'pass',authValue:password,groupId:'',desc:connection.computer+' · '+target+(connection.authorization?' · 独立授权，权限由服务端管理':' · 监控/终端/桌面'),sudoPolicy:'skip'};
+        const data=nativeConnectionData(connection,record.monitorPort,password,{name:record.name,
+          desc:connection.computer+' · '+target+(connection.authorization?' · 独立授权，权限由服务端管理':' · 监控/终端/桌面')});
         try{
           const tested=await this.api('/node/test',data);
           if(![0,200].includes(tested.code))throw Error('连接认证未通过，请核对 Windows 安装时设置的 GMSSH 连接密码后重试。');

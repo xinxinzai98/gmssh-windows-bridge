@@ -50,7 +50,7 @@ function Get-GMSSHConnectionInfo {
     try {
         $agent = Get-Content (Join-Path $DataRoot 'agent.json') -Raw -ErrorAction Stop | ConvertFrom-Json
         $account = Get-LocalUser -Name $public.username -ErrorAction Stop
-        if ($agent.unifiedPassword -eq $true -and $agent.username -ceq $public.username -and $agent.managedAccountSid -ceq $account.SID.Value) { $desktopAuth = 'shared-ssh' }
+        if ($agent.installationMode -cne 'preserve-existing' -and $agent.unifiedPassword -eq $true -and $agent.username -ceq $public.username -and $agent.managedAccountSid -ceq $account.SID.Value) { $desktopAuth = 'shared-ssh' }
     } catch { }
     $public | Add-Member -NotePropertyName desktopAuth -NotePropertyValue $desktopAuth -Force
     $public
@@ -80,38 +80,60 @@ function Get-GMSSHInstallPlan {
     param([string]$SetupRoot, [bool]$Dedicated, [bool]$MonitorOnly, [bool]$TrayOnly, [bool]$PreserveExisting=$false, [string]$WindowsUser=$env:USERNAME,
           [string]$DataRoot = (Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'GMSSHWindowsBridge'),
           [string]$ProgramRoot = (Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'GMSSHWindowsBridge'),
-          [string]$SSHRoot = (Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'ssh'))
+          [string]$SSHRoot = (Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'ssh'),[bool]$CreateManagedAccount=$false,
+          [bool]$PreserveFirewallState=$false,[string]$FirewallControllerAddress='')
     if ($env:OS -ne 'Windows_NT' -or [Environment]::OSVersion.Version.Major -lt 10) { throw '需要 Windows 10 / Windows Server 2016 或更新版本。' }
+    if($CreateManagedAccount -and (-not $PreserveExisting -or $Dedicated -or $MonitorOnly -or $TrayOnly -or $WindowsUser -cne 'gmssh')){
+        throw '保留服务并创建专用账号仅支持 gmssh，且不能与独占、仅监控或仅托盘参数组合。'
+    }
+    if($PreserveFirewallState -and (-not $CreateManagedAccount -or -not $PreserveExisting -or $Dedicated -or $MonitorOnly -or $TrayOnly)){
+        throw 'PreserveFirewallState 仅允许显式的新建 gmssh 账号与保留服务组合。'
+    }
     $agentPath = Join-Path $DataRoot 'agent.json'
     $connectionPath = Join-Path $DataRoot 'connection.json'
     if (Test-Path $agentPath) {
         $agent = Get-Content $agentPath -Raw | ConvertFrom-Json
         $connection = Get-Content $connectionPath -Raw | ConvertFrom-Json
         $account = Get-LocalUser -Name $agent.username -ErrorAction SilentlyContinue
+        $preserved=$agent.installationMode -ceq 'preserve-existing'
         if ($agent.computer -ine [Environment]::MachineName -or $connection.computer -ine $agent.computer -or
             $connection.username -cne $agent.username -or -not $account -or
             ($agent.managedAccountSid -and $agent.managedAccountSid -cne $account.SID.Value) -or
-            ($agent.installationMode -ceq 'preserve-existing' -and $agent.accountSid -cne $account.SID.Value) -or
+            ($preserved -and ($agent.accountSid -cne $account.SID.Value -or $agent.unifiedPassword -eq $true -or
+                ($agent.managedAccountSid -and ($agent.username -cne 'gmssh' -or $agent.accountSid -cne $agent.managedAccountSid -or $agent.unifiedPassword -ne $false)))) -or
             (-not (Test-Path (Join-Path $ProgramRoot 'gmssh-agent.ps1')) -and -not (Test-Path (Join-Path $DataRoot 'uninstall.json')))) {
             throw '现有安装记录不完整或账号身份已变化。本次不会覆盖账号、密码和配置，请先检查原安装。'
         }
+        if($CreateManagedAccount -or $PreserveFirewallState){throw '已有安装不得通过首装创建参数迁移账号或防火墙策略，请保留原连接身份。'}
+        [void](Assert-GMSSHFirewallState $agent)
         if(Test-Path (Join-Path $DataRoot 'uninstall.json')){
             if(Test-Path -LiteralPath $ProgramRoot){throw '卸载恢复记录与现有程序目录冲突，请保留现场并核对。'}
             . (Join-Path $SetupRoot 'setup-uninstall.ps1')
             [void](Get-GMSSHUninstallRecord $ProgramRoot $DataRoot)
             return 'Uninstalled'
         }
+        if($preserved -and $agent.managedAccountSid){
+            $profile=Get-GMSSHExistingServices -WindowsUser $agent.username -SSHRoot $SSHRoot -ManagedAccount -ControllerAddress $agent.managedSSHControllerAddress
+            if($profile.accountSid -cne $agent.managedAccountSid -or $profile.sshBinary -ine $connection.sshBinary -or
+                $profile.sshConfig -ine $connection.sshConfig -or $profile.sshPort -ne $connection.sshPort -or
+                $profile.sshHostPublicKey -cne $connection.sshHostPublicKey -or $profile.engine -ine $agent.engine){throw '受控账号或既有服务身份已变化，已停止更新。'}
+        }
         return 'Existing'
     }
     if (-not [Environment]::Is64BitProcess -or @(Get-CimInstance Win32_Processor | Where-Object Architecture -ne 9).Count) {
         throw '当前离线安装包需要 x64 Windows 和 64 位 Windows PowerShell。'
     }
-    if ($Dedicated -and (Get-LocalUser -Name gmssh -ErrorAction SilentlyContinue)) { throw '本机已有 gmssh 账号，安装不会覆盖其密码。请先由管理员确认此账号用途。' }
+    if (($Dedicated -or $CreateManagedAccount) -and (Get-LocalUser -Name gmssh -ErrorAction SilentlyContinue)) { throw '本机已有 gmssh 账号，安装不会覆盖其密码。请先由管理员确认此账号用途。' }
     if ($Dedicated -and ((Test-Path $connectionPath) -or (Test-Path $ProgramRoot))) { throw '发现已有或未完成的 GMSSH 安装，本次不会覆盖。请保留现场并检查原安装结果。' }
     if ($PreserveExisting) {
         if ($Dedicated -or $MonitorOnly -or $TrayOnly -or (Test-Path $DataRoot) -or (Test-Path $ProgramRoot)) { throw '保留模式参数冲突或 GMSSH 目录已存在，本次未覆盖。' }
-        [void](Get-GMSSHExistingServices -WindowsUser $WindowsUser -SSHRoot $SSHRoot)
-        if(@(Get-NetFirewallProfile -PolicyStore ActiveStore | Where-Object {[string]$_.Enabled -ne 'True'}).Count){throw '保留模式需要 Windows 防火墙已启用，本次未修改。'}
+        [void](Get-GMSSHExistingServices -WindowsUser $WindowsUser -SSHRoot $SSHRoot -ServiceOnly:$CreateManagedAccount)
+        if($PreserveFirewallState){[void](Get-GMSSHNewPreservedFirewall $FirewallControllerAddress)}else{[void](Assert-GMSSHFirewallState)}
+    }
+    if($CreateManagedAccount -and ((Get-ScheduledTask -TaskName 'GMSSH Windows Tray','GMSSH Windows Connect' -TaskPath '\' -ErrorAction SilentlyContinue) -or
+        (Get-NetFirewallRule -Name 'GMSSH-Windows-*' -ErrorAction SilentlyContinue) -or
+        (Get-NetTCPConnection -State Listen -LocalPort 22257 -ErrorAction SilentlyContinue))){
+        throw 'GMSSH 同名任务、规则或 TCP 22257 已被占用，本次尚未创建账号。'
     }
     if (-not $TrayOnly -and -not $PreserveExisting) {
         $sshData = $SSHRoot
@@ -122,7 +144,7 @@ function Get-GMSSHInstallPlan {
             (Get-NetFirewallRule -Name 'GMSSH-Windows-Monitor-SSH' -ErrorAction SilentlyContinue)) {
             throw '发现已有 SSH 服务、配置或端口占用。本次尚未创建账号或安装组件，请先由管理员核对现有 SSH。'
         }
-        if (@(Get-NetFirewallProfile -PolicyStore ActiveStore | Where-Object { [string]$_.Enabled -ne 'True' }).Count) { throw 'Windows 防火墙未全部启用，请先检查防火墙状态。' }
+        [void](Assert-GMSSHFirewallState)
     }
     if ($Dedicated -and (Get-Service RustDesk -ErrorAction SilentlyContinue)) { throw '发现独立的桌面服务，本次不会重设其密码。已有桌面请使用保留模式。' }
     $manifest = Get-Content (Join-Path $SetupRoot 'windows-installers.json') -Raw | ConvertFrom-Json
@@ -194,8 +216,8 @@ function Get-GMSSHReadiness {
     $sshData = $SSHRoot
     if($preserved){
         try{
-            $profile=Get-GMSSHExistingServices -WindowsUser $connection.username
-            Add-Check '文件互传与桌面隧道' $true '既有 SSH 有效配置的 SFTP 与本机转发检查'
+            $profile=Get-GMSSHExistingServices -WindowsUser $connection.username -SSHRoot $SSHRoot -ManagedAccount:([bool]$agent.managedAccountSid) -ControllerAddress $agent.managedSSHControllerAddress
+            Add-Check '文件互传与桌面隧道' $true ('既有 SSH 有效配置的 SFTP 与本机转发检查；'+$profile.sshPolicyScope)
             Add-Check '主机身份' ($profile.sshHostPublicKey -ceq $connection.sshHostPublicKey -and $connection.sshHostFingerprint.Contains($profile.sshHostFingerprint)) '既有服务实际公钥与连接文件一致'
             Add-Check '既有服务身份' ($profile.accountSid -ceq $agent.accountSid -and $profile.sshBinary -ieq $connection.sshBinary -and $profile.sshConfig -ieq $connection.sshConfig -and $profile.sshPort -eq $sshPort -and $profile.engine -ieq $agent.engine) '服务、端口与账号仍匹配保留接入记录'
         }catch{Add-Check '既有服务配置与身份' $false '原服务状态或身份变化，请由原管理员核对；本次未修改'}
@@ -213,11 +235,12 @@ function Get-GMSSHReadiness {
     $rule = Get-NetFirewallRule -Name 'GMSSH-Windows-Monitor-SSH' -ErrorAction SilentlyContinue
     $filter = if ($rule) { $rule | Get-NetFirewallAddressFilter }
     $portFilter = if ($rule) { $rule | Get-NetFirewallPortFilter }
-    $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore | Where-Object { [string]$_.Enabled -ne 'True' })
-    if($preserved){Add-Check '防火墙状态' (-not $profiles.Count) '保留原 SSH 与桌面规则；实际局域网访问需要控制端验证'}else{
+    $firewallOk=$false;$firewallDetail='无法核对防火墙实际状态；本次未修改'
+    try{$firewall=Assert-GMSSHFirewallState $agent;$firewallOk=$true;$firewallDetail=$firewall.detail}catch{$firewallDetail=$_.Exception.Message}
+    if($preserved){Add-Check '防火墙状态' $firewallOk $firewallDetail}else{
     Add-Check '局域网防火墙' ([bool]($rule -and [string]$rule.Enabled -eq 'True' -and $rule.Direction -eq 'Inbound' -and $rule.Action -eq 'Allow' -and
         @($filter.RemoteAddress).Count -eq 1 -and $filter.RemoteAddress -eq $connection.controller -and
-        [string]$portFilter.LocalPort -eq '22' -and [string]$portFilter.Protocol -in @('TCP','6') -and -not $profiles.Count)) '安装器的 SSH 规则及防火墙状态' }
+        [string]$portFilter.LocalPort -eq '22' -and [string]$portFilter.Protocol -in @('TCP','6') -and $firewallOk)) ('安装器的 SSH 规则；'+$firewallDetail) }
     if (-not $MonitorOnly) {
         $agent = Get-Content (Join-Path $DataRoot 'agent.json') -Raw | ConvertFrom-Json
         if ($agent.unifiedPassword -or $preserved) {
@@ -232,7 +255,9 @@ function Get-GMSSHReadiness {
             } catch { Add-Check '连接码服务与配置' $false '无法核对，请使用管理员自检或运行升级 / 修复' }
         }
         Add-Check '安装账号身份' ([bool]($account -and $agent.computer -ieq [Environment]::MachineName -and $agent.username -ceq $connection.username -and
-            (-not $agent.managedAccountSid -or $agent.managedAccountSid -ceq $account.SID.Value))) '保留安装记录中的账号身份'
+            (-not $agent.managedAccountSid -or $agent.managedAccountSid -ceq $account.SID.Value) -and
+            (-not $preserved -or ($agent.accountSid -ceq $account.SID.Value -and $agent.unifiedPassword -ne $true -and
+                (-not $agent.managedAccountSid -or ($agent.username -ceq 'gmssh' -and $agent.accountSid -ceq $agent.managedAccountSid -and $agent.unifiedPassword -eq $false)))))) '保留安装记录中的账号身份；自建 gmssh 的两项 SID 必须与真实账号一致'
         if ($agent.accountRole -eq 'Administrator') {
             $administrators = Get-LocalGroup -SID 'S-1-5-32-544'
             Add-Check '管理权限' ([bool](Get-LocalGroupMember -Group $administrators.Name | Where-Object { $_.SID.Value -eq $account.SID.Value })) '专用账号仍在管理员组中'

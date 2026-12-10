@@ -25,7 +25,8 @@ class ControllerSession(Session):
             pool = getattr(self.config, 'desktop_sessions', None)
             if pool is not None:
                 code = getattr(error, 'code', '')
-                pool.record_failure('BadHostKeyException' if code == 'PEER_CHANGED' else 'AuthenticationException' if code == 'AUTH_FAILED' else 'NoValidConnectionsError')
+                pool.record_failure({'PEER_CHANGED': 'BadHostKeyException', 'AUTH_FAILED': 'AuthenticationException',
+                                     'OPERATION_TIMEOUT': 'TimeoutError'}.get(code, 'NoValidConnectionsError'))
             return paramiko.AUTH_FAILED
         if self.remote:
             self.close_remote()

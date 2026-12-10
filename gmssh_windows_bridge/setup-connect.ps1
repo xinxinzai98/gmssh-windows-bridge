@@ -18,11 +18,13 @@ function Get-GMSSHConnectState([string]$DataRoot) {
     $account = Get-LocalUser -Name $state.username -ErrorAction Stop
     $preserved=$state.installationMode -ceq 'preserve-existing'
     $boundSid=if($preserved){$state.accountSid}else{$state.managedAccountSid}
-    $validMode=if($preserved){-not $state.unifiedPassword -and -not $state.managedAccountSid}else{$state.unifiedPassword -and $state.username -ceq 'gmssh' -and $state.installationMode -in @($null,'','managed')}
+    $ownedPreserved=[bool]($state.managedAccountSid -and $state.username -ceq 'gmssh' -and $state.managedAccountSid -ceq $state.accountSid)
+    $validMode=if($preserved){-not $state.unifiedPassword -and (-not $state.managedAccountSid -or $ownedPreserved)}else{$state.unifiedPassword -and $state.username -ceq 'gmssh' -and $state.installationMode -in @($null,'','managed')}
     if (-not $validMode -or $state.computer -ine [Environment]::MachineName -or
         -not $account.Enabled -or $account.SID.Value -cne $boundSid -or $state.trayUserSid -notmatch '^S-1-[0-9]+(?:-[0-9]+){1,15}$') {
         throw '接入模式或本地账号身份无法核对，请保留手动添加。'
     }
+    if(@($state.PSObject.Properties.Name) -icontains 'preservedFirewall'){[void](Assert-GMSSHFirewallState $state)}
     $state
 }
 
@@ -148,7 +150,8 @@ function Get-GMSSHConnectRule([string]$ProgramRoot) {
 function Register-GMSSHConnectTask {
     param([string]$ProgramRoot,[string]$DataRoot,[switch]$ValidateOnly)
     $file = Get-GMSSHConnectHelper $ProgramRoot
-    if (@(Get-NetFirewallProfile -PolicyStore ActiveStore | Where-Object { [string]$_.Enabled -ne 'True' }).Count) { throw 'Windows 防火墙未全部启用，请保留手动添加并先检查防火墙。' }
+    $state=Get-GMSSHConnectState $DataRoot
+    [void](Assert-GMSSHFirewallState $state)
     $arguments = 'serve --state "' + [IO.Path]::GetFullPath($DataRoot) + '"'
     $task = Get-GMSSHConnectTask $ProgramRoot $DataRoot
     $rule = Get-GMSSHConnectRule $ProgramRoot
@@ -208,21 +211,28 @@ function Set-GMSSHConnectPassword([string]$ProgramRoot,[string]$DataRoot,[Securi
     } catch { throw '凭据已经保存，但 GMSSH 后台接入服务恢复未完成。请点击「启用 GMSSH 接入」或运行接入自检，无需重新输入密码。' }
 }
 
-function Enable-GMSSHExistingCredentials([string]$ProgramRoot,[string]$DataRoot) {
+function Enable-GMSSHExistingCredentials([string]$ProgramRoot,[string]$DataRoot,[Security.SecureString]$WindowsPassword=$null,[Security.SecureString]$DesktopPassword=$null,[switch]$NoUI) {
     $state=Get-GMSSHConnectState $DataRoot
     if($state.installationMode -cne 'preserve-existing'){throw '此操作仅用于保留现有服务的接入。'}
     . (Join-Path $ProgramRoot 'credential-dialog.ps1')
-    $sshSecret=$null;$desktopSecret=$null;$progress=$null
+    $sshSecret=$WindowsPassword;$desktopSecret=$DesktopPassword;$progress=$null
+    $ownsSSH=-not [bool]$WindowsPassword;$ownsDesktop=-not [bool]$DesktopPassword
     try {
-        $sshSecret=Read-GMSSHPassword 'GMSSH Windows · 既有账号' ('请输入 '+$state.username+' 现有的 Windows 账号密码，不是 PIN。只验证和加密保存，不修改账号密码。') $false $true
-        $desktopSecret=Read-GMSSHPassword 'GMSSH Windows · 既有桌面' '请输入现有 RustDesk 固定连接密码，可以与 Windows 账号密码不同。桌面认证通过后才保存；不会修改原软件的密码。' $false $true
-        $progress=Show-GMSSHCredentialProgress
+        if($NoUI -and (-not $sshSecret -or -not $desktopSecret)){throw '无人值守凭据核验需要明确提供专用账号和既有桌面凭据。'}
+        if(-not $sshSecret){
+            $description=if($state.managedAccountSid){'请输入 gmssh 专用本地账号的当前密码，不是原 Windows 登录用户密码或 PIN。只验证和加密保存。'}else{'请输入 '+$state.username+' 现有的 Windows 账号密码，不是 PIN。只验证和加密保存，不修改账号密码。'}
+            $sshSecret=Read-GMSSHPassword 'GMSSH Windows · 接入账号' $description $false $true
+        }
+        if(-not $desktopSecret){$desktopSecret=Read-GMSSHPassword 'GMSSH Windows · 既有桌面' '请输入现有 RustDesk 固定连接密码，可以与 Windows 账号密码不同。桌面认证通过后才保存；不会修改原软件的密码。' $false $true}
+        if(-not $NoUI){$progress=Show-GMSSHCredentialProgress}
         Set-GMSSHConnectPassword $ProgramRoot $DataRoot $sshSecret $desktopSecret
         $health=Get-GMSSHConnectHealth -ProgramRoot $ProgramRoot -DataRoot $DataRoot -Wait
         if(-not $health.ready){throw '凭据已经保存，但 GMSSH 后台接入服务尚未就绪。请点击「启用 GMSSH 接入」或运行接入自检，无需重新输入密码。'}
-        $progress.Text='GMSSH Windows · 接入凭据已更新';$progress.UseWaitCursor=$false
-        Show-GMSSHNotice 'GMSSH Windows · 接入凭据已更新' "Windows 账号与 RustDesk 桌面验证均已通过。`r`n凭据已加密保存，GMSSH 后台接入服务已就绪。`r`n`r`n原 Windows 和 RustDesk 密码未修改。`r`n旧 SSH 接入码已刷新，现有独立授权保留。" 'Information' $progress
-    } finally {if($progress){$progress.Close();$progress.Dispose()};if($sshSecret){$sshSecret.Dispose()};if($desktopSecret){$desktopSecret.Dispose()}}
+        if(-not $NoUI){
+            $progress.Text='GMSSH Windows · 接入凭据已更新';$progress.UseWaitCursor=$false
+            Show-GMSSHNotice 'GMSSH Windows · 接入凭据已更新' "接入账号与 RustDesk 桌面验证均已通过。`r`n凭据已加密保存，GMSSH 后台接入服务已就绪。`r`n`r`n原 Windows 用户和 RustDesk 密码未修改。`r`n旧 SSH 接入码已刷新，现有独立授权保留。" 'Information' $progress
+        }
+    } finally {if($progress){$progress.Close();$progress.Dispose()};if($ownsSSH -and $sshSecret){$sshSecret.Dispose()};if($ownsDesktop -and $desktopSecret){$desktopSecret.Dispose()}}
 }
 
 function Get-GMSSHConnectCode([string]$ProgramRoot,[string]$DataRoot,[string]$Address) {
