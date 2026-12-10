@@ -28,14 +28,16 @@ jobs:
         shell: bash
     env:
       TAG: ${{ inputs.tag }}
-      GMSSH_CLEAN_SOURCE: ${{ runner.temp }}/gmssh-clean-src
-      GMSSH_WHEEL_DIR: ${{ runner.temp }}/gmssh-wheel
-      GMSSH_SMOKE_ENV: ${{ runner.temp }}/gmssh-release-runtime
-      GMSSH_BUNDLE_DIR: ${{ runner.temp }}/gmssh-release-bundle
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Set build directories
+        run: |
+          echo "GMSSH_CLEAN_SOURCE=$RUNNER_TEMP/gmssh-clean-src" >> "$GITHUB_ENV"
+          echo "GMSSH_WHEEL_DIR=$RUNNER_TEMP/gmssh-wheel" >> "$GITHUB_ENV"
+          echo "GMSSH_SMOKE_ENV=$RUNNER_TEMP/gmssh-release-runtime" >> "$GITHUB_ENV"
+          echo "GMSSH_BUNDLE_DIR=$RUNNER_TEMP/gmssh-release-bundle" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
