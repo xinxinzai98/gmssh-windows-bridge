@@ -160,17 +160,24 @@ function Get-GMSSHInstallPlan {
 function Install-GMSSHManagedPreserved {
  param($SetupRoot,$ProgramRoot,$DataRoot,$ExpectedComputer,$TrayUserSid,$ControllerAddress,$SSHControllerAddress,$AccountPassword,$DesktopPassword,[switch]$PreserveFirewallState)
  if($AccountPassword.Length -lt 8 -or $DesktopPassword.Length -lt 1 -or $SSHControllerAddress -cnotin @('192.0.2.10','','10.20.30.40')){throw 'Secret/context protocol failed'}
+ foreach($pair in @(@($AccountPassword,'synthetic-专用账户-123'),@($DesktopPassword,'synthetic-桌面-456'))){
+  $pointer=[Runtime.InteropServices.Marshal]::SecureStringToBSTR($pair[0])
+  try{if([Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer) -cne $pair[1]){throw 'UTF-8 credential protocol failed'}}
+  finally{[Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer)}
+ }
  if($PreserveFirewallState -and $SSHControllerAddress -cne '10.20.30.40'){throw 'Private controller context did not reach installer'}
  Write-Warning 'Policy scope must be reported in the result, never mixed with JSON.'
  [pscustomobject]@{installed=$true;activationComplete=$true;readyToPair=$true;username='gmssh';originalServicesManaged=$false;sourceContextLimited=(-not [bool]$SSHControllerAddress)}
 }
 '@
         [IO.File]::WriteAllText((Join-Path $entry 'setup-checks.ps1'),$stub,[Text.UTF8Encoding]::new($true))
-        foreach($inputCase in @('valid','missing-peer','extra-field','missing-desktop','short-password','firewall-private-peer','firewall-explicit-controller','firewall-missing-peer','firewall-public-peer')){
+        foreach($inputCase in @('valid','missing-peer','extra-field','missing-desktop','short-password','oversized','invalid-utf8','firewall-private-peer','firewall-explicit-controller','firewall-missing-peer','firewall-public-peer')){
             $payload=@{newAccountPassword='synthetic-专用账户-123';desktopPassword='synthetic-桌面-456'}
             if($inputCase -eq 'extra-field'){$payload.ProgramRoot='untrusted'}
             if($inputCase -eq 'missing-desktop'){$payload.Remove('desktopPassword')}
             if($inputCase -eq 'short-password'){$payload.newAccountPassword='short'}
+            if($inputCase -eq 'oversized'){$payload.newAccountPassword='synthetic-'+('x'*8192)}
+            if($inputCase -eq 'invalid-utf8'){$payload.newAccountPassword='synthetic-INVALID_UTF8-123'}
             $info=New-Object Diagnostics.ProcessStartInfo
             $info.FileName=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
             $info.Arguments='-NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "'+(Join-Path $entry 'setup-windows.ps1')+'" -ExpectedComputer '+[Environment]::MachineName+' -TrayUserSid S-1-5-21-1-2-3-1001 -PreserveExisting -CreateManagedAccount -NoUI'
@@ -188,13 +195,16 @@ function Install-GMSSHManagedPreserved {
                 if($inputCase -in @('firewall-missing-peer','firewall-public-peer')){$child.StandardInput.Close()}
                 else{
                     $bytes=[Text.UTF8Encoding]::new($false).GetBytes(($payload|ConvertTo-Json -Compress)+[Environment]::NewLine)
+                    if($inputCase -eq 'invalid-utf8'){$offset=[Text.Encoding]::ASCII.GetString($bytes).IndexOf('INVALID_UTF8');$bytes[$offset]=255}
                     try{$child.StandardInput.BaseStream.Write($bytes,0,$bytes.Length);$child.StandardInput.BaseStream.Flush()}finally{[Array]::Clear($bytes,0,$bytes.Length);$child.StandardInput.Close()}
                 }
                 Assert ($child.WaitForExit(10000)) 'Owned NoUI entry child timed out'
                 $body=$out.GetAwaiter().GetResult();$errors=$err.GetAwaiter().GetResult()
                 Assert (-not $body.Contains('synthetic-') -and -not $errors.Contains('synthetic-')) 'A provided secret reached output'
                 $reply=$body|ConvertFrom-Json
-                if($inputCase -in @('valid','missing-peer','firewall-private-peer','firewall-explicit-controller')){Assert ($child.ExitCode -eq 0 -and $reply.status -eq 'ok' -and $reply.result.username -ceq 'gmssh' -and $reply.result.sourceContextLimited -eq ($inputCase -eq 'missing-peer')) 'Valid explicit NoUI request failed'}
+                $phase=if($reply.phase -cin @('preflight','managed-preserve')){$reply.phase}else{'unknown'}
+                $code=if($reply.code -cin @('GMSSH_PREFLIGHT_FAILED','GMSSH_FIREWALL_POLICY_INVALID','GMSSH_MANAGED_PRESERVE_INCOMPLETE')){$reply.code}else{'unknown'}
+                if($inputCase -in @('valid','missing-peer','firewall-private-peer','firewall-explicit-controller')){Assert ($child.ExitCode -eq 0 -and $reply.status -eq 'ok' -and $reply.result.username -ceq 'gmssh' -and $reply.result.sourceContextLimited -eq ($inputCase -eq 'missing-peer')) ('Valid explicit NoUI request failed: case='+$inputCase+'; exit='+$child.ExitCode+'; phase='+$phase+'; code='+$code)}
                 else{Assert ($child.ExitCode -ne 0 -and $reply.status -eq 'error') 'Invalid secret envelope bypassed input validation'}
             }finally{if(-not $child.HasExited){$child.Kill();$null=$child.WaitForExit(5000)};$child.Dispose()}
         }

@@ -24,11 +24,16 @@ if($NoUI -and (-not $PreserveExisting -or -not $CreateManagedAccount -or $Monito
     throw '无人值守入口仅允许明确目标和原托盘 SID 的新建专用账号保留安装。'
 }
 function Read-GMSSHManagedDeploymentSecrets {
-    [Console]::InputEncoding=[Text.UTF8Encoding]::new($false)
-    $raw=[Console]::In.ReadLine()
-    if(-not $raw -or [Text.Encoding]::UTF8.GetByteCount($raw) -gt 8192){throw '部署凭据输入格式无效。'}
-    $value=$null
+    $stream=$null;$reader=$null;$raw=$null;$value=$null
     try{
+        try{
+            # Redirected/headless Windows PowerShell has no console code page.
+            $stream=[Console]::OpenStandardInput()
+            $reader=[IO.StreamReader]::new($stream,[Text.UTF8Encoding]::new($false,$true),$false)
+            $raw=$reader.ReadLine()
+        }catch{throw '部署凭据输入格式无效。'}
+        finally{if($reader){$reader.Dispose()}elseif($stream){$stream.Dispose()}}
+        if(-not $raw -or [Text.Encoding]::UTF8.GetByteCount($raw) -gt 8192){throw '部署凭据输入格式无效。'}
         try{$value=$raw|ConvertFrom-Json}catch{throw '部署凭据输入格式无效。'}
         $names=@($value.PSObject.Properties.Name)
         if($names.Count -ne 2 -or $names -cnotcontains 'newAccountPassword' -or $names -cnotcontains 'desktopPassword'){throw '部署凭据输入字段无效。'}
