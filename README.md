@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/xinxinzai98/gmssh-windows-bridge/releases">下载 Alpha</a> ·
-  <a href="docs/release-0.4.0a45.md">0.4a45 候选说明</a> ·
+  <a href="docs/release-0.4.0a45.md">v0.4.0a45 预发布说明</a> ·
   <a href="docs/getting-started.md">安装指南</a> ·
   <a href="docs/cli.md">CLI 文档</a> ·
   <a href="docs/upgrade-plan.md">升级方案</a> ·
@@ -17,7 +17,7 @@
 
 在 GMSSH / 极目 Linux 桌面中统一使用 Windows 的**资源监控、PowerShell、文件互传和远程桌面**。Windows 端提供一体化后台服务与托盘，macOS 端提供增强设备列表和桌面工作区，并保留原有 Linux 设备入口。
 
-> **当前源码与候选版本：0.4.0a45 · Alpha，尚未发布。** 汇总原生 RustDesk 显式入口、Windows 保留服务安装、连接与续传稳定性、Mac 更新器中断恢复和统一托盘管理面板。Mac 更新仍仅支持两种已知 a38 增强端，保留身份、配置、凭据和原有回滚保护。本轮只做本地候选包与测试，不更新公开下载；范围与验收边界见[候选说明](docs/release-0.4.0a45.md)和[安装指南](docs/getting-started.md)。本项目是非官方兼容扩展，基座验收以 GMSSH 2.0.4 为准。
+> **v0.4.0a45 · Alpha 预发布**。汇总原生 RustDesk 显式入口、Windows 保留服务安装、连接与续传稳定性、Mac 更新器中断恢复和统一托盘管理面板。交付 Mac 安装 ZIP、wheel、公开源码 ZIP、说明和校验清单，**暂不包含 Windows a45 安装器**；实际发布状态与下载见 [v0.4.0a45](https://github.com/xinxinzai98/gmssh-windows-bridge/releases/tag/v0.4.0a45)。Mac 更新仍只支持两个已知 a38 来源，历史实机范围与待验收项见[预发布说明](docs/release-0.4.0a45.md)和[安装指南](docs/getting-started.md)。本项目是非官方兼容扩展，基座验收以 GMSSH 2.0.4 为准。
 
 ## 主要功能
 
@@ -37,15 +37,15 @@
 
 ## 下载
 
-当前目标为 **v0.4.0a45**，以下是同版本候选交付清单，**尚无本版公开下载**。发布后从 [Releases](https://github.com/xinxinzai98/gmssh-windows-bridge/releases) 核对版本及附件；历史附件不代表当前源码功能。构建方式见[发布检查](docs/releasing.md)。
+从 [v0.4.0a45 Alpha 预发布页](https://github.com/xinxinzai98/gmssh-windows-bridge/releases/tag/v0.4.0a45) 获取以下五个同版本附件，实际可下载状态以发布页为准。下载后使用同版本 `SHA256SUMS` 核对；本版暂不包含 Windows `.exe`，现用 Windows 服务端沿用已有安装。构建与发布方式见[发布检查](docs/releasing.md)。
 
-| 平台 / 内容 | v0.4.0a45 候选文件 | 当前状态 |
+| 内容 | v0.4.0a45 附件 | 说明 |
 |---|---|---|
-| Windows x64 | `GMSSH-Windows-Setup-0.4.0a45.exe` | 本轮不构建；完整离线依赖和原生安装验收另行完成 |
-| macOS | `GMSSH-Mac-Setup-0.4.0a45.zip` | 本地打包自检；首装依赖官方 GMSSH 2.0.4，更新仅接纳已支持的两个 a38 标识 |
-| wheel | `gmssh_windows_bridge-0.4.0a45-py3-none-any.whl` | 本地构建，核对完整资源与 RECORD |
-| 公开源码 | `GMSSH-Source-0.4.0a45.zip` | 仅导出允许的公开源码，逐文件摘要校验 |
-| 校验 | 同一候选目录的 `SHA256SUMS` | 校验文件名、大小、SHA-256 与包内路径；不混用历史附件 |
+| macOS | [GMSSH-Mac-Setup-0.4.0a45.zip](https://github.com/xinxinzai98/gmssh-windows-bridge/releases/tag/v0.4.0a45) | 首装依赖官方 GMSSH 2.0.4，更新仅接纳两个已支持的 a38 标识 |
+| wheel | [gmssh_windows_bridge-0.4.0a45-py3-none-any.whl](https://github.com/xinxinzai98/gmssh-windows-bridge/releases/tag/v0.4.0a45) | 本项目 Python 包、原生入口与完整静态资源 |
+| 公开源码 | [GMSSH-Source-0.4.0a45.zip](https://github.com/xinxinzai98/gmssh-windows-bridge/releases/tag/v0.4.0a45) | 允许导出的公开源码与逐文件摘要清单 |
+| 安装说明 | [README.txt](https://github.com/xinxinzai98/gmssh-windows-bridge/releases/tag/v0.4.0a45) | 随包安装／接入步骤及验收边界 |
+| 校验 | [SHA256SUMS](https://github.com/xinxinzai98/gmssh-windows-bridge/releases/tag/v0.4.0a45) | 校验同一发布目录的四个交付文件 |
 
 ## 快速接入
 
@@ -55,7 +55,7 @@
 
 完成后，从同一设备卡片进入监控、终端、文件和桌面。网络以局域网互通为基础，无需额外 VPN。详细操作、官方基座下载地址和故障处理见[安装与接入](docs/getting-started.md)。
 
-0.4.0a45 候选在兼容的既有 SSH/RustDesk 上提供保留模式：经管理员确认创建专用 `gmssh` 账号、独立绑定 SID，分别验证新账号与既有桌面密码，保留原用户、服务、密码和主机密钥。原有保留安装继续使用已绑定账号，不以同名认领身份。显式防火墙保留参数、精确控制端来源及管理员入口见[安装指南](docs/getting-started.md)。
+0.4.0a45 源码在兼容的既有 SSH/RustDesk 上提供保留模式：经管理员确认创建专用 `gmssh` 账号、独立绑定 SID，分别验证新账号与既有桌面密码，保留原用户、服务、密码和主机密钥。原有保留安装继续使用已绑定账号，不以同名认领身份。显式防火墙保留参数、精确控制端来源及管理员入口见[安装指南](docs/getting-started.md)。
 
 Windows 托盘在同一可调整窗口中展示服务与控制器权限，区分活动通道、已保存授权和未保存草稿。权限保存、撤销与断开分别确认；读取失败禁用修改，关闭窗口清除暂存授权码并保留后台服务。升级 / 修复与卸载重装继续验证备份并保留身份和私有配置，见[卸载说明](docs/uninstall.md)。
 
