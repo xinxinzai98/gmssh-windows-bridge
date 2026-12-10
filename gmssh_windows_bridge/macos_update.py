@@ -6,6 +6,7 @@ It never installs a runtime, starts the app, or reads device/keychain stores.
 from __future__ import annotations
 
 import argparse
+import ast
 import base64
 import csv
 from contextlib import contextmanager
@@ -16,6 +17,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import plistlib
+import re
 import shutil
 import stat
 import struct
@@ -50,6 +52,12 @@ def native_entry_resources(wheel_files):
     return {name: wheel_files[source] for name, source in paths.items()}
 
 
+def check_version(value):
+    if not isinstance(value, str) or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:(?:a|b|rc)[0-9]+)?', value):
+        raise ValueError('不支持的更新版本格式。')
+    return value
+
+
 def run(args):
     result = subprocess.run([str(a) for a in args], check=True, capture_output=True, text=True)
     return result.stdout
@@ -68,6 +76,59 @@ def tree_is_regular(root):
     for path in root.rglob('*'):
         if path.is_symlink() or not (path.is_file() or path.is_dir()):
             raise ValueError('更新目录含有链接或特殊文件。')
+
+
+def runtime_fingerprint(root):
+    tree_is_regular(root)
+    return {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+            if path.is_file() else None for path in sorted(root.rglob('*'))}
+
+def legacy_runtime_fingerprints(sources, old_dist):
+    """Verify shipped a40 backups without executing code or following RECORD paths."""
+    fingerprints = {name: runtime_fingerprint(root) for name, root in sources.items()}
+    metadata = BytesParser().parsebytes((sources[old_dist] / 'METADATA').read_bytes())
+    module = ast.parse((sources[PACKAGE] / '__init__.py').read_bytes())
+    versions = [item.value.value for item in module.body if isinstance(item, ast.Assign)
+                and any(isinstance(target, ast.Name) and target.id == '__version__' for target in item.targets)
+                and isinstance(item.value, ast.Constant)]
+    if (metadata.get('Name', '').replace('_', '-') != PACKAGE.replace('_', '-')
+            or metadata.get('Version') != BASE_VERSION or versions != [BASE_VERSION]):
+        raise ValueError('旧回退运行环境版本不匹配，请保留现场。')
+    actual = {name + '/' + relative: digest for name, entries in fingerprints.items()
+              for relative, digest in entries.items() if digest is not None}
+    record = old_dist + '/RECORD'
+
+    def cache(name):
+        return '__pycache__' in PurePosixPath(name).parts and name.endswith('.pyc')
+
+    required = {name for name in actual if name != record and not cache(name)}
+    verified, seen = set(), set()
+    for row in csv.reader(io.StringIO((sources[old_dist] / 'RECORD').read_text())):
+        if len(row) != 3:
+            raise ValueError('旧回退运行环境 RECORD 无效。')
+        name, digest, length = row
+        # pip also records entrypoints outside these two trees. Never access them.
+        if not name.startswith((PACKAGE + '/', old_dist + '/')):
+            continue
+        relative = PurePosixPath(name)
+        if (relative.as_posix() != name or '..' in relative.parts or '\\' in name
+                or '\x00' in name or name in seen):
+            raise ValueError('旧回退运行环境 RECORD 路径无效。')
+        seen.add(name)
+        if cache(name):
+            continue  # pip leaves bytecode unhashed; capture it only after validation.
+        if name == record and not digest and not length:
+            continue
+        if name not in required:
+            raise ValueError('旧回退运行环境 RECORD 文件不匹配。')
+        root, tail = name.split('/', 1)
+        expected = 'sha256=' + base64.urlsafe_b64encode(bytes.fromhex(actual[name])).rstrip(b'=').decode()
+        if digest != expected or length != str((sources[root] / tail).stat().st_size):
+            raise ValueError('旧回退运行环境文件校验失败，请保留现场。')
+        verified.add(name)
+    if verified != required or record not in seen:
+        raise ValueError('旧回退运行环境 RECORD 清单不完整。')
+    return fingerprints
 
 
 def read_asar(path):
@@ -94,9 +155,10 @@ def read_asar(path):
 
 
 def read_wheel(path):
+    target_version = check_version(__version__)
     regular(path)
     files = {}
-    dist = f'{PACKAGE}-{__version__}.dist-info'
+    dist = f'{PACKAGE}-{target_version}.dist-info'
     with zipfile.ZipFile(path) as archive:
         for item in archive.infolist():
             name = item.filename
@@ -118,7 +180,16 @@ def read_wheel(path):
         expected = 'sha256=' + base64.urlsafe_b64encode(hashlib.sha256(files[name]).digest()).rstrip(b'=').decode()
         if digest != expected or length != str(len(files[name])):
             raise ValueError('更新 wheel 文件校验失败。')
-    if files.get(PACKAGE + '/__init__.py', b'').find(('"' + __version__ + '"').encode()) < 0:
+    try:
+        tree = ast.parse(files.get(PACKAGE + '/__init__.py', b''))
+    except (SyntaxError, UnicodeError) as error:
+        raise ValueError('更新 wheel 版本元数据无效。') from error
+    versions = [node.value.value for node in tree.body if isinstance(node, ast.Assign)
+                and any(isinstance(target, ast.Name) and target.id == '__version__' for target in node.targets)
+                and isinstance(node.value, ast.Constant)]
+    metadata = BytesParser().parsebytes(files.get(dist+'/METADATA', b''))
+    if (versions != [target_version] or metadata.get('Version') != target_version
+            or metadata.get('Name', '').replace('_', '-') != PACKAGE.replace('_', '-')):
         raise ValueError('更新 wheel 版本不匹配。')
     return files, dist
 
@@ -202,6 +273,31 @@ def inspect(app, recovery=None):
     return {'app': app, 'info': info, 'files': files, 'python': python, 'prefix': prefix, 'site': site}
 
 
+def sync_directory(path):
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def durable_rename(source, destination):
+    source.rename(destination)
+    for directory in {source.parent, destination.parent}:
+        sync_directory(directory)
+
+
+def sync_tree(folder):
+    for path in sorted(folder.rglob('*'), reverse=True):
+        if path.is_dir():
+            sync_directory(path)
+        else:
+            regular(path)
+            with path.open('rb') as source:
+                os.fsync(source.fileno())
+    sync_directory(folder)
+
+
 def replace_bytes(path, body, mode):
     descriptor, staged = tempfile.mkstemp(prefix='.gmssh-update-', dir=path.parent)
     try:
@@ -211,6 +307,7 @@ def replace_bytes(path, body, mode):
             os.fsync(handle.fileno())
         os.chmod(staged, mode)
         os.replace(staged, path)
+        sync_directory(path.parent)
     finally:
         if os.path.exists(staged):
             os.unlink(staged)
@@ -234,27 +331,72 @@ def update_lock(prefix):
 
 
 def restore(state, backup):
+    base_version = check_version(BASE_VERSION)
+    target_version = check_version(__version__)
     app, site = state['app'], state['site']
     manifest = json.loads((backup / 'manifest.json').read_text())
+    if (manifest.get('baseVersion', BASE_VERSION) != base_version
+            or manifest.get('targetVersion', __version__) != target_version):
+        raise ValueError('回退记录的基线或目标版本不匹配。')
     if manifest['app'] != str(app) or manifest['site'] != str(site):
         raise ValueError('回退记录不属于此客户端和运行环境。')
     for name in APP_FILES:
         regular(backup / name)
         if hashlib.sha256((backup / name).read_bytes()).hexdigest() != manifest['files'][name]:
             raise ValueError('回退文件校验失败，请保留现场。')
-    old_dist = f'{PACKAGE}-{BASE_VERSION}.dist-info'
-    new_dist = f'{PACKAGE}-{__version__}.dist-info'
+    old_dist = f'{PACKAGE}-{base_version}.dist-info'
+    new_dist = f'{PACKAGE}-{target_version}.dist-info'
+    # A missing original may mean an interrupted update never moved it, or an
+    # interrupted rollback already restored it. Verify bytes before deciding.
+    sources = {}
+    moves = []
+    for old_name, new_name in ((PACKAGE, PACKAGE), (old_dist, new_dist)):
+        original = backup / ('runtime-' + old_name)
+        restored = site / old_name
+        destination = site / new_name
+        displaced = backup / ('replaced-' + new_name)
+        if original.exists() or original.is_symlink():
+            sources[old_name] = original
+            if ((old_name != new_name and (restored.exists() or restored.is_symlink()))
+                    or ((displaced.exists() or displaced.is_symlink())
+                        and (destination.exists() or destination.is_symlink()))):
+                raise ValueError('回退运行环境目标已存在，请保留现场。')
+            moves.append((original, destination, displaced, restored))
+        else:
+            if old_name != new_name and (destination.exists() or destination.is_symlink()):
+                raise ValueError('回退运行环境目标已存在，请保留现场。')
+            sources[old_name] = restored
+    try:
+        fingerprints = {name: runtime_fingerprint(root) for name, root in sources.items()}
+        recorded = manifest.get('runtime')
+        if recorded is None:
+            fingerprints = legacy_runtime_fingerprints(sources, old_dist)
+        elif fingerprints != recorded:
+            raise ValueError('回退运行环境文件校验失败，请保留现场。')
+    except (ValueError, OSError, SyntaxError, UnicodeError, csv.Error) as error:
+        raise ValueError('回退运行环境备份缺失或无效，请保留现场。') from error
+    # Reject unexpected/missing app parents before moving runtime components.
+    # codesign can remove this directory during an interrupted signing attempt.
+    signature = app / 'Contents/_CodeSignature'
+    for name in APP_FILES:
+        parent = app
+        for part in Path(name).parts[:-1]:
+            parent = parent / part
+            if parent == signature and not parent.exists() and not parent.is_symlink():
+                continue
+            if parent.is_symlink() or not parent.is_dir():
+                raise ValueError('回退应用目录缺失或含有链接，请保留现场。')
+    if recorded is None:
+        # Upgrade legacy records before any move so a second interruption can be
+        # recovered with the same fingerprints, including previously unhashed caches.
+        manifest['runtime'] = fingerprints
+        replace_bytes(backup / 'manifest.json', json.dumps(manifest, ensure_ascii=False).encode(), 0o600)
+    signature.mkdir(exist_ok=True)
     # Preserve the replaced version as evidence; never recursively delete installed files.
-    for name in (PACKAGE, new_dist):
-        original = backup / ('runtime-' + (PACKAGE if name == PACKAGE else old_dist))
-        destination = site / name
-        if original.exists():
-            displaced = backup / ('replaced-' + name)
-            if displaced.exists():
-                raise ValueError('回退目标已存在，请保留现场。')
-            if destination.exists():
-                destination.rename(displaced)
-            original.rename(site / (PACKAGE if name == PACKAGE else old_dist))
+    for original, destination, displaced, restored in moves:
+        if destination.exists() or destination.is_symlink():
+            durable_rename(destination, displaced)
+        durable_rename(original, restored)
     for name in APP_FILES:
         source = backup / name
         regular(source)
@@ -265,14 +407,18 @@ def restore(state, backup):
 
 def apply(state, wheel_files, dist):
     native_resources = native_entry_resources(wheel_files)
+    base_version = check_version(BASE_VERSION)
+    target_version = check_version(__version__)
     app, site, prefix = state['app'], state['site'], state['prefix']
-    old_dist = f'{PACKAGE}-{BASE_VERSION}.dist-info'
-    if state['info']['GMSSHBridgeVersion'] == __version__:
+    old_dist = f'{PACKAGE}-{base_version}.dist-info'
+    if state['info']['GMSSHBridgeVersion'] == target_version:
         raise ValueError('此客户端已是当前版本，未重复更新。')
+    if state['info']['GMSSHBridgeVersion'] != base_version or dist != f'{PACKAGE}-{target_version}.dist-info':
+        raise ValueError('更新基线或目标版本不匹配。')
     tree_is_regular(site / old_dist)
     if (site / dist).exists():
         raise ValueError('目标版本的运行环境记录已存在，请保留现场。')
-    backup = prefix / '.gmssh-updates' / __version__
+    backup = prefix / '.gmssh-updates' / target_version
     backup.parent.mkdir(mode=0o700, exist_ok=True)
     if backup.exists():
         raise ValueError('已有此版本的更新记录，请先检查：' + str(backup))
@@ -292,7 +438,7 @@ def apply(state, wheel_files, dist):
             info = dict(state['info'])
             info['ElectronAsarIntegrity'] = dict(info['ElectronAsarIntegrity'])
             info['ElectronAsarIntegrity']['Resources/app.asar'] = dict(info['ElectronAsarIntegrity']['Resources/app.asar'], hash=digest)
-            info['GMSSHBridgeVersion'] = __version__
+            info['GMSSHBridgeVersion'] = target_version
             original_uuid = executable_uuid(app / 'Contents/MacOS/GMSSH')
             ensure_stopped(app)
             backup.mkdir(mode=0o700)
@@ -300,13 +446,19 @@ def apply(state, wheel_files, dist):
                 target = backup / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(app / name, target)
-            (backup / 'manifest.json').write_text(json.dumps({'app': str(app), 'site': str(site),
-                'files': {name: hashlib.sha256((backup / name).read_bytes()).hexdigest() for name in APP_FILES}}, ensure_ascii=False))
+            sync_tree(backup)
+            sync_directory(backup.parent)
+            sync_tree(stage)
+            replace_bytes(backup / 'manifest.json', json.dumps({'app': str(app), 'site': str(site),
+                'baseVersion': base_version, 'targetVersion': target_version,
+                'files': {name: hashlib.sha256((backup / name).read_bytes()).hexdigest() for name in APP_FILES},
+                'runtime': {name: runtime_fingerprint(site / name) for name in (PACKAGE, old_dist)}}, ensure_ascii=False).encode(), 0o600)
+
             try:
-                (site / PACKAGE).rename(backup / ('runtime-' + PACKAGE))
-                (site / old_dist).rename(backup / ('runtime-' + old_dist))
-                (stage / PACKAGE).rename(site / PACKAGE)
-                (stage / dist).rename(site / dist)
+                durable_rename(site / PACKAGE, backup / ('runtime-' + PACKAGE))
+                durable_rename(site / old_dist, backup / ('runtime-' + old_dist))
+                durable_rename(stage / PACKAGE, site / PACKAGE)
+                durable_rename(stage / dist, site / dist)
                 replace_bytes(app / APP_FILES[0], (stage / 'app.asar').read_bytes(), 0o644)
                 replace_bytes(app / APP_FILES[1], plistlib.dumps(info), 0o644)
                 run(['/usr/bin/codesign', '--force', '--sign', '-', '--entitlements',
@@ -320,8 +472,13 @@ def apply(state, wheel_files, dist):
                     raise ValueError('主程序 UUID 发生变化，已停止更新。')
                 if read_asar(app / APP_FILES[0])[0]['launcher-config.json'] != state['files']['launcher-config.json']:
                     raise ValueError('连接配置校验未通过。')
+                for name in APP_FILES:
+                    regular(app/name)
+                    with (app/name).open('rb') as current:
+                        os.fsync(current.fileno())
+                    sync_directory((app/name).parent)
                 run([state['python'], '-I', '-c',
-                     "import gmssh_windows_bridge as b;import gmssh_windows_bridge.desktop;assert b.__version__==" + repr(__version__)])
+                     "import gmssh_windows_bridge as b;import gmssh_windows_bridge.desktop;assert b.__version__==" + repr(target_version)])
             except BaseException:
                 restore(state, backup)
                 raise
