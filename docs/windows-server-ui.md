@@ -1,6 +1,6 @@
 # Windows 服务端界面改版交接
 
-本次 T4 从脱敏公开源码快照 `6190c4b9` 选择性移植，独立基于 `main@a59d00c5`，不包含 Mac 更新器、后台更新或安装流程变更。版本仍为 `0.4.0a40`。
+本次 T4 从脱敏公开源码快照 `6190c4b9` 选择性移植，独立基于 `main@a59d00c5`，不包含 Mac 更新器、后台更新或安装流程变更。该移植已通过 PR #10 合入，现纳入 `0.4.0a45` 候选；此处描述 T4 自身范围。
 
 ## 界面与行为
 
@@ -20,7 +20,7 @@
 
 `tests/test_windows_controller_ui.py` 将便携权限状态检查接入常规 Python 测试；Windows 作业另外以 Windows PowerShell 5.1 / STA 运行真实 Windows Forms 合成夹具。Linux 使用隔离的 PowerShell 7 运行同一状态检查，原生控件测试在非 Windows 平台跳过。子进程清除继承的 PowerShell 模块路径，沿用主线的 Windows 兼容保护。
 
-浏览器布局图由生产 PowerShell 状态函数生成合成快照，经 Chromium 渲染。它只用于检查信息层次和不同状态的文案，**不是 Windows 原生截图，也不能证明 WinForms 布局或真实服务接入已验收**。实际运行结果与固定提交记录在本次 Draft PR 中。
+浏览器布局图由生产 PowerShell 状态函数生成合成快照，经 Chromium 渲染。它只用于检查信息层次和不同状态的文案，**不是 Windows 原生截图，也不能证明 WinForms 布局或真实服务接入已验收**。T4 的固定提交 `54a6e841` 与双 CI 9/9 记录见 [PR #10](https://github.com/xinxinzai98/gmssh-windows-bridge/pull/10)；a45 的本地候选检查另行记录。
 
 ## 本机下一步：先用合成数据验收真实控件
 
