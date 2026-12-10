@@ -25,7 +25,7 @@ test('automatic addresses and their common pin survive reopening while manual ta
  reopened.manager.records[0].autoTarget=false;reopened.manager.save();const manual=harness(root);await manual.manager.restore();assert.deepEqual(manual.starts[0].autoAddresses,[]);
 }));
 function harness(root,options={}) {
-  const events=[],records=[],starts=[];
+  const events=[],records=[],starts=[],requests=[];
   let nextPort=35000,adds=0;
   const manager=new PairingManager({root,legacy:options.legacy||[],keychain:options.keychain!==false,
     inspect:async request=>{events.push(request.operation);if(request.operation==='inspect'){const fromCode=request.connection.startsWith('GMSSH-CONNECT1.');const value=fromCode?{...fixture,desktopAuth:'shared-ssh'}:JSON.parse(request.connection);return {...value,id:value.sshHostFingerprint==='SHA256:second'?'b'.repeat(32):fixture.id,adapters:value.adapters||[],...(fromCode?{fromCode:true,connectionText:JSON.stringify(value)}:{})};}if(request.operation==='endpoint')return {target:options.endpointTarget||request.target,port:options.endpointPort||request.port};if(request.operation==='manual'){assert.equal(request.password,undefined);return {connectionText:JSON.stringify(options.manualConnection)};}if(options.changedKey)throw Error('host identity changed');if(request.operation==='test-login'){if(options.loginFailure)throw Error('pinned login failed');assert.equal(request.password,options.acceptedPassword||'synthetic-secret');}if(request.operation==='redeem-code'){if(options.revokedCode)throw Error('连接码已失效');return {password:options.acceptedPassword||'synthetic-secret'};}return {verified:true};},
@@ -33,6 +33,7 @@ function harness(root,options={}) {
     startDevice:async value=>{starts.push(value);events.push('start');if(options.startFailure){options.startFailure=false;throw Error('start failed');}return {...value,accessToken:'s'.repeat(43),stop:async()=>events.push('stop')};},
     api:async(endpoint,data)=>{
       events.push(endpoint);
+      if(['/node/test','/node/add','/node/edit'].includes(endpoint)){const {authValue,...publicFields}=data;requests.push({endpoint,data:publicFields});}
       if(endpoint==='/node/list')return {code:0,data:{list:records}};
       if(endpoint==='/node/test'){assert.equal(data.authValue,options.acceptedPassword||'synthetic-secret');assert.equal(data.sudoPolicy,'skip');return {code:options.authFailure?1:0};}
       if(endpoint==='/node/edit'){const record=records.find(value=>value.id===data.id);assert.ok(record);assert.equal(data.authValue,options.acceptedPassword||'synthetic-secret');const {authValue,...publicFields}=data;Object.assign(record,publicFields);return {code:0};}
@@ -40,7 +41,7 @@ function harness(root,options={}) {
       if(endpoint==='/node/detail'){const found=records.find(value=>value.id===data.id),detail=options.badDetail?{...found,port:found.port+1}:{...found};if(options.omitSudoPolicy)delete detail.sudoPolicy;if(options.returnedSudoPolicy)detail.sudoPolicy=options.returnedSudoPolicy;return {code:0,data:detail};}
       throw Error('unexpected native endpoint');
     },changed:async()=>events.push('changed')});
-  return {manager,events,records,starts,adds:()=>adds};
+  return {manager,events,records,starts,requests,adds:()=>adds};
 }
 async function temporary(action) {const root=fs.mkdtempSync(path.join(os.tmpdir(),'gmssh-pair-'));try{await action(root);}finally{fs.rmSync(root,{recursive:true,force:true});}}
 const connect=manager=>manager.connect({id:fixture.id,target:fixture.addresses[0],name:'Lab desktop',password:'synthetic-secret'});
@@ -59,6 +60,27 @@ test('enrolls a pinned device through native test/add, stores no password or ses
   await connect(current.manager);assert.equal(current.adds(),1);
   const restored=harness(root);await restored.manager.restore();
   assert.equal(restored.starts.length,1);assert.equal(restored.manager.bindings()[0].machineId,result.machineId);
+}));
+
+test('new bridge enrollment gives native test and save the same 30-second timeout',async()=>temporary(async root=>{
+  const current=harness(root);await current.manager.inspect(JSON.stringify(fixture));await connect(current.manager);
+  assert.deepEqual(current.requests.map(value=>[value.endpoint,value.data.sshTimeout]),[['/node/test',30],['/node/add',30]]);
+  assert.equal(current.records[0].sshTimeout,30);
+}));
+
+test('password and address edits preserve explicit native timeouts and repair an unset default',async()=>temporary(async root=>{
+  const current=harness(root);await current.manager.inspect(JSON.stringify(fixture));const first=await connect(current.manager);
+  for(const timeout of [45,0]){
+    current.records[0].sshTimeout=timeout;current.requests.length=0;
+    await current.manager.connect({id:fixture.id,target:fixture.addresses[0],name:'Ignored rename',password:'synthetic-secret',refreshPassword:true});
+    assert.deepEqual(current.requests.map(value=>[value.endpoint,value.data.sshTimeout]),[['/node/test',timeout||30],['/node/edit',timeout||30]]);
+    assert.equal(current.records[0].sshTimeout,timeout||30);
+  }
+  current.records[0].sshTimeout=60;current.requests.length=0;
+  const moved=await current.manager.connect({id:fixture.id,target:'2001:db8::42',name:'Ignored rename',password:'synthetic-secret'});
+  assert.equal(moved.machineId,first.machineId);assert.equal(moved.addressUpdated,true);
+  assert.deepEqual(current.requests.map(value=>[value.endpoint,value.data.sshTimeout]),[['/node/test',60],['/node/edit',60]]);
+  assert.equal(current.records[0].sshTimeout,60);assert.equal(current.adds(),1);
 }));
 
 test('retains one pending entry after failed authentication, and retries its existing ports without duplicate records',async()=>temporary(async root=>{
@@ -255,6 +277,7 @@ test('rolls back the address, host pins, service and catalog when a replacement 
   await current.manager.inspect(JSON.stringify(fixture));await connect(current.manager);
   const file=path.join(root,'catalog.json'),knownFile=path.join(root,fixture.id,'known_hosts');
   const before=fs.readFileSync(file,'utf8'),knownBefore=fs.readFileSync(knownFile,'utf8');
+  current.records[0].sshTimeout=0;
   for(const failure of ['start','native-test','catalog-save']){
     options.startFailure=failure==='start';options.authFailure=failure==='native-test';
     const save=current.manager.save;
@@ -264,6 +287,7 @@ test('rolls back the address, host pins, service and catalog when a replacement 
     assert.equal(fs.readFileSync(file,'utf8'),before);assert.equal(fs.readFileSync(knownFile,'utf8'),knownBefore);
     assert.equal(current.manager.bindings()[0].target,fixture.addresses[0]);assert.equal(current.adds(),1);
     assert.equal(current.manager.records[0].previousTargets,undefined);
+    assert.equal(current.records[0].sshTimeout,0);
   }
 }));
 

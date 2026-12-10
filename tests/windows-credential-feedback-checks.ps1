@@ -49,6 +49,26 @@ try {
         foreach($secret in $script:secrets){$disposed=$false;try{$copy=$secret.Copy();$copy.Dispose()}catch [ObjectDisposedException]{$disposed=$true};Assert $disposed 'A completed dialog retained its SecureString'}
     }
     # Exercise the actual setter's post-save service failure separately.
+    # The installer owns a newly supplied account secret; the dialog owns only
+    # an independently requested desktop secret.
+    $script:mode='success';$script:reads=0;$script:saves=0;$script:progress=$null;$script:notices=@();$script:secrets=@()
+    $provided=ConvertTo-SecureString 'synthetic-new-account-password' -AsPlainText -Force
+    try {
+        Enable-GMSSHExistingCredentials $fixture $fixture $provided
+        Assert ($script:reads -eq 1 -and $script:saves -eq 1) 'New account password was requested again instead of only desktop credentials'
+        $copy=$provided.Copy();$copy.Dispose()
+        foreach($secret in $script:secrets){$disposed=$false;try{$copy=$secret.Copy();$copy.Dispose()}catch [ObjectDisposedException]{$disposed=$true};Assert $disposed 'Dialog-owned desktop secret survived'}
+        $desktop=ConvertTo-SecureString 'synthetic-existing-desktop-password' -AsPlainText -Force
+        try {
+            $script:reads=0;$script:saves=0;$script:notices=@();$script:progress=$null
+            Enable-GMSSHExistingCredentials $fixture $fixture $provided $desktop -NoUI
+            Assert ($script:reads -eq 0 -and $script:saves -eq 1 -and -not $script:progress -and $script:notices.Count -eq 0) 'Explicit noninteractive credentials opened UI or failed to save'
+            $copy=$desktop.Copy();$copy.Dispose()
+            $failed=$false;try{Enable-GMSSHExistingCredentials $fixture $fixture $provided -NoUI}catch{$failed=$true}
+            Assert ($failed -and $script:reads -eq 0) 'Missing noninteractive desktop credential opened a prompt'
+        }finally{$desktop.Dispose()}
+    }finally{$provided.Dispose()}
+    # Exercise the actual setter's post-save service failure separately.
     function Register-GMSSHConnectTask{param($ProgramRoot,$DataRoot,[switch]$ValidateOnly);if(-not $ValidateOnly){throw 'synthetic restart failure'}}
     function Stop-GMSSHConnectTask{}
     function Set-GMSSHConnectPrivateAccess{}

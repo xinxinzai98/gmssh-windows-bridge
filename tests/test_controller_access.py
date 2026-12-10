@@ -207,6 +207,23 @@ class ControllerAccessTests(unittest.TestCase):
                 self.assertEqual(len(opened),2);self.assertTrue(opened[0].closed)
             finally:client.close()
 
+    def test_native_bridge_preserves_timeout_authentication_and_identity_failure_categories(self):
+        from gmssh_windows_bridge.controller_session import ControllerSession
+        for code, expected in [("OPERATION_TIMEOUT", "TimeoutError"), ("AUTH_FAILED", "AuthenticationException"),
+                               ("PEER_CHANGED", "BadHostKeyException"), ("REMOTE_IO", "NoValidConnectionsError")]:
+            with self.subTest(code=code):
+                failures = []
+                config = SimpleNamespace(username="gmssh", target="192.168.250.2", controller_configuration={},
+                                         desktop_sessions=SimpleNamespace(record_failure=failures.append,
+                                             attach=lambda _client: self.fail("failed authorization must not attach")))
+                with patch("gmssh_windows_bridge.controller_session.ControllerClient") as factory:
+                    factory.return_value.authorize.side_effect = StreamError(code)
+                    session = ControllerSession(config)
+                    self.assertEqual(session.check_auth_password("gmssh", self.token), 2)
+                    self.assertEqual(failures, [expected])
+                    self.assertIsNone(session.remote)
+                    factory.return_value.close.assert_called_once()
+
     def test_native_bridge_accepts_only_its_grant_and_enforces_terminal_policy(self):
         from gmssh_windows_bridge.controller_session import ControllerSession
         attached = []

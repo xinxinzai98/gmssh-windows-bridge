@@ -38,6 +38,13 @@ class WindowsSetupTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('PASS:', result.stdout)
 
+    def test_managed_account_preserves_services_and_recovers_only_owned_resources(self):
+        script = Path(__file__).with_name('windows-managed-preserve-checks.ps1')
+        result = subprocess.run(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'RemoteSigned', '-File', str(script)],
+                                env=self.env, capture_output=True, text=True, timeout=45)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('PASS:', result.stdout)
+
     def test_uninstall_and_reinstall_preserve_original_services_and_private_state(self):
         script = Path(__file__).with_name('windows-uninstall-checks.ps1')
         result = subprocess.run(['powershell.exe', '-NoProfile', '-File', str(script)],

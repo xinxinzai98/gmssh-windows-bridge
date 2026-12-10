@@ -1,6 +1,16 @@
 # Changelog
 
-## Unreleased — opt-in native RustDesk entry
+## Unreleased — preserved Windows services and connection stability
+
+- Add a new-install path that creates the dedicated local administrator `gmssh` while preserving existing SSH, RustDesk, ToDesk and original users. Bind the new account SID independently from service ownership, verify separate SSH/desktop credentials, recover only owned precommit resources, and retain committed identity when activation is incomplete. Existing preserved installations keep their original accounts.
+- Expose the same installer core through an explicit administrator-only, target-bound `-NoUI` entry. Read both credentials only from UTF-8 standard input and reject unexpected fields without changing original service configuration, startup, host keys or passwords.
+- Allow only the explicit new-account preserve combination to use `-PreserveFirewallState` with an observed or explicitly provided RFC1918 controller IPv4. Record the actual Domain/Private/Public switches without changing them, reject malformed records or later drift, and restrict application access to that controller with pinned TLS and independent authorization. Default installs still reject disabled profiles; this option does not protect the preserved SSH/desktop services or enable their firewall.
+- Evaluate the new `gmssh` SSH context using the verified existing sshd LocalSystem identity through one temporary SYSTEM task when called by an ordinary administrator. Bind the read-only query, source bytes, request, result and owned cleanup to one nonce. Keep direct global/SYSTEM probes and reject incompatible SSH restrictions without restarting or reconfiguring services.
+- Make the controller revocation regression await bounded asynchronous desktop cleanup, while retaining command-cancellation and unrelated-controller isolation assertions. The production revocation implementation is unchanged.
+- Share native bridge connection options across enrollment, password changes and address migration. Default unset timeouts to 30 seconds, preserve explicit user timeouts and restore the original value on migration failure.
+- Reuse monitor-lease acquisition for waiting and immediate queries; report a missing monitor promptly and distinguish controller timeouts from authentication, identity and connection failures.
+- Let paused compatibility-copy downloads save under a new name or location without reusing the old destination proof. Preserve the old partial destination, reject existing-file conflicts and retain prefix verification when the same target moves with a remounted volume.
+- These changes remain unreleased; keep the package version at `0.4.0a40` and leave existing downloads unchanged.
 
 - Hand explicitly configured Windows devices to the installed Mac RustDesk client using a credential-free URI. Bind targets to exact device IDs and peer/account/controller identities; keep unconfigured devices embedded, terminal access intact, and refresh/restore free of external launches.
 - Include the native entry module and frontend in initial ASAR builds and selectively refresh those resources with the existing reversible a38 Mac updater. Preserve vendor resources, connection configuration, identity/signature checks and rollback; this does not expand its supported source versions.

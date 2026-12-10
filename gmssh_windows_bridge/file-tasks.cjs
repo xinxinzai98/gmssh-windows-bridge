@@ -177,6 +177,9 @@ class FileTasks {
         if(target!==j.local.target){
           const part=path.join(path.dirname(target),'.gmssh-transfer-'+j.partToken+'.part');
           if(!j.local.part||!(j.expectedRemote?.sha256||j.recoverCommit&&j.sha256)||(!fs.existsSync(part)&&!(j.recoverCommit&&fs.existsSync(target))))throw fail('PARTIAL_MISSING');
+          // Only an existing copy with the same filename can retain its proof
+          // after a remount. A new destination must be created without overwrite.
+          if(path.basename(target)!==path.basename(j.local.target)||!fs.existsSync(target)){j.local.copyProof=undefined;j.copyBytes=0;}
           j.local.target=target;j.local.part=part;
         }
       }

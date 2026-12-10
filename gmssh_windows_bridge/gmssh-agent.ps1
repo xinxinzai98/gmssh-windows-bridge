@@ -329,7 +329,7 @@ if($preserved){
 }
 $qrMenu = $menu.Items.Add('二维码分享'); $qrMenu.Add_Click({ Show-ConnectionQR })
 if($preserved){$qrMenu.Text='SSH 接入码二维码（桌面单独认证）'}
-if ($state.managedAccountSid -and -not $state.unifiedPassword) {
+if (-not $preserved -and $state.managedAccountSid -and -not $state.unifiedPassword) {
     $sshPassword = $menu.Items.Add('修改 SSH 密码'); $sshPassword.Add_Click({ Invoke-AgentAction SSHPassword })
     $sshChange = New-AgentButton $sshCard '修改 SSH 密码' 160 48 110 28
     $sshChange.Font = New-Object Drawing.Font('Segoe UI', 9)

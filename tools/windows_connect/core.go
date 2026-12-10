@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -66,6 +67,20 @@ type store struct {
 	validateDesktop   func(string, string) error
 	validateBinding   func(binding) error
 	ipv6LocalNetworks func() ([]*net.IPNet, error)
+}
+
+type agentState struct {
+	Computer      string          `json:"computer"`
+	Username      string          `json:"username"`
+	ManagedSID    string          `json:"managedAccountSid"`
+	OwnerSID      string          `json:"trayUserSid"`
+	Unified       *bool           `json:"unifiedPassword"`
+	Mode          string          `json:"installationMode"`
+	AccountSID    string          `json:"accountSid"`
+	Firewall      json.RawMessage `json:"preservedFirewall"`
+	SSHController string          `json:"managedSSHControllerAddress"`
+	Sources       []string        `json:"connectIpv6Sources"`
+	controller    net.IP
 }
 
 func decodeJSON(body []byte, value any) error {
@@ -154,33 +169,68 @@ func (s store) write(name string, plain []byte) (string, error) {
 	return hex.EncodeToString(digest[:]), nil
 }
 
-func (s store) managed() (binding, map[string]any, error) {
-	var agent struct {
-		Computer   string `json:"computer"`
-		Username   string `json:"username"`
-		ManagedSID string `json:"managedAccountSid"`
-		OwnerSID   string `json:"trayUserSid"`
-		Unified    bool   `json:"unifiedPassword"`
-		Mode       string `json:"installationMode"`
-		AccountSID string `json:"accountSid"`
-	}
+func (s store) readAgent() (agentState, error) {
+	var agent agentState
 	body, err := readBounded(filepath.Join(s.root, "agent.json"), 65536)
+	if err != nil {
+		return agentState{}, errUnavailable
+	}
+	if json.Unmarshal(bytes.TrimPrefix(body, []byte{239, 187, 191}), &agent) != nil {
+		return agentState{}, errUnavailable
+	}
+	unified := agent.Unified != nil && *agent.Unified
+	preserved := agent.Mode == "preserve-existing" && !unified && agent.Username != ""
+	ownedPreserved := preserved && agent.ManagedSID != "" && agent.Unified != nil
+	if preserved {
+		if agent.ManagedSID != "" {
+			sid := strings.Split(agent.ManagedSID, "-")
+			if agent.Username != "gmssh" || agent.ManagedSID != agent.AccountSID || len(sid) != 8 || strings.Join(sid[:4], "-") != "S-1-5-21" {
+				return agentState{}, errUnavailable
+			}
+			for _, value := range sid[4:] {
+				if _, err := strconv.ParseUint(value, 10, 32); err != nil {
+					return agentState{}, errUnavailable
+				}
+			}
+		}
+		agent.ManagedSID = agent.AccountSID
+	} else if !unified || agent.Username != "gmssh" || (agent.Mode != "" && agent.Mode != "managed") {
+		return agentState{}, errUnavailable
+	}
+	if !strings.HasPrefix(agent.ManagedSID, "S-1-") || !strings.HasPrefix(agent.OwnerSID, "S-1-") {
+		return agentState{}, errUnavailable
+	}
+	if len(agent.Firewall) != 0 {
+		var policy map[string]json.RawMessage
+		var schema int
+		var controllerAddress string
+		var profiles map[string]*bool
+		if !ownedPreserved || decodeJSON(agent.Firewall, &policy) != nil || len(policy) != 3 || decodeJSON(policy["schema"], &schema) != nil || schema != 1 || decodeJSON(policy["controllerAddress"], &controllerAddress) != nil || decodeJSON(policy["profiles"], &profiles) != nil || len(profiles) != 3 {
+			return agentState{}, errUnavailable
+		}
+		disabled := false
+		for _, name := range []string{"Domain", "Private", "Public"} {
+			enabled := profiles[name]
+			if enabled == nil {
+				return agentState{}, errUnavailable
+			}
+			disabled = disabled || !*enabled
+		}
+		controller := net.ParseIP(controllerAddress)
+		if !disabled || controller == nil || controller.To4() == nil || !controller.IsPrivate() || controller.String() != controllerAddress || agent.SSHController != controllerAddress {
+			return agentState{}, errUnavailable
+		}
+		agent.controller = controller
+	}
+	return agent, nil
+}
+
+func (s store) managed() (binding, map[string]any, error) {
+	agent, err := s.readAgent()
 	if err != nil {
 		return binding{}, nil, errUnavailable
 	}
-	if json.Unmarshal(bytes.TrimPrefix(body, []byte{239, 187, 191}), &agent) != nil {
-		return binding{}, nil, errUnavailable
-	}
-	preserved := agent.Mode == "preserve-existing" && !agent.Unified && agent.ManagedSID == "" && agent.Username != ""
-	if preserved {
-		agent.ManagedSID = agent.AccountSID
-	} else if !agent.Unified || agent.Username != "gmssh" || (agent.Mode != "" && agent.Mode != "managed") {
-		return binding{}, nil, errUnavailable
-	}
-	if !strings.HasPrefix(agent.ManagedSID, "S-1-") || !strings.HasPrefix(agent.OwnerSID, "S-1-") {
-		return binding{}, nil, errUnavailable
-	}
-	body, err = readBounded(filepath.Join(s.root, "connection.json"), 65536)
+	body, err := readBounded(filepath.Join(s.root, "connection.json"), 65536)
 	if err != nil {
 		return binding{}, nil, errUnavailable
 	}
@@ -194,9 +244,9 @@ func (s store) managed() (binding, map[string]any, error) {
 	}
 	b.OwnerSID = agent.OwnerSID
 	b.ManagedSID = agent.ManagedSID
-	b.RequireAdministrator = preserved
+	b.RequireAdministrator = agent.Mode == "preserve-existing"
 	public["desktopAuth"] = "shared-ssh"
-	if preserved {
+	if b.RequireAdministrator {
 		public["desktopAuth"] = "manual"
 	}
 	return b, public, nil
@@ -466,7 +516,17 @@ func (s store) allowedPeer(address net.IP) bool {
 	if address == nil {
 		return false
 	}
-	if address.IsPrivate() || address.IsLoopback() {
+	if address.IsLoopback() {
+		return true
+	}
+	agent, err := s.readAgent()
+	if err != nil {
+		return false
+	}
+	if agent.controller != nil {
+		return address.To4() != nil && agent.controller.Equal(address)
+	}
+	if address.IsPrivate() {
 		return true
 	}
 	if address.To4() != nil || !address.IsGlobalUnicast() || address.IsLinkLocalUnicast() {
@@ -474,18 +534,11 @@ func (s store) allowedPeer(address net.IP) bool {
 	}
 	// Local IPv6 prefixes come from live interfaces, never from an imported code.
 	// Off-link sources still require explicit administrator configuration.
-	body, err := readBounded(filepath.Join(s.root, "agent.json"), 65536)
-	if err != nil {
-		return false
-	}
-	var policy struct {
-		Sources []string `json:"connectIpv6Sources"`
-	}
-	if json.Unmarshal(bytes.TrimPrefix(body, []byte{239, 187, 191}), &policy) != nil || len(policy.Sources) > 32 {
+	if len(agent.Sources) > 32 {
 		return false
 	}
 	allowed := false
-	for _, source := range policy.Sources {
+	for _, source := range agent.Sources {
 		ip, network, err := net.ParseCIDR(source)
 		if err != nil {
 			ip = net.ParseIP(source)

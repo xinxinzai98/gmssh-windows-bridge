@@ -519,3 +519,172 @@ func TestPinnedTLSExchangeAcceptsBothLoopbackAddressFamilies(t *testing.T) {
 		}
 	}
 }
+
+const syntheticPreservedFirewall = `{"schema":1,"controllerAddress":"192.168.250.19","profiles":{"Domain":true,"Private":false,"Public":true}}`
+
+func preservedFirewallFixture(t *testing.T) (store, metadata) {
+	t.Helper()
+	s, password, desktop := preservedFixture(t, "gmssh")
+	path := filepath.Join(s.root, "agent.json")
+	raw, _ := os.ReadFile(path)
+	var agent map[string]any
+	if err := json.Unmarshal(raw, &agent); err != nil {
+		t.Fatal(err)
+	}
+	agent["preservedFirewall"] = json.RawMessage(syntheticPreservedFirewall)
+	agent["managedSSHControllerAddress"] = "192.168.250.19"
+	// Neither configured nor live IPv6 allowances may override the pinned IPv4.
+	agent["connectIpv6Sources"] = []string{"2001:db8:10::/64"}
+	raw, _ = json.Marshal(agent)
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, prefix, _ := net.ParseCIDR("2001:db8:10::/64")
+	s.ipv6LocalNetworks = func() ([]*net.IPNet, error) { return []*net.IPNet{prefix}, nil }
+	if err := s.initializeCredentials(password, desktop); err != nil {
+		t.Fatal(err)
+	}
+	m, err := s.meta()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, m
+}
+
+func TestPreservedFirewallPinsEnrollmentAndControllerSources(t *testing.T) {
+	s, m := preservedFirewallFixture(t)
+	b := newControllerBroker(s)
+	id, token := grantFixture(t, b, m.Token, "Pinned controller", permissions{View: true})
+	handler := s.handler()
+	for _, route := range []string{"/v1/connect", "/v2/controller"} {
+		for _, test := range []struct {
+			peer   string
+			status int
+		}{
+			{"192.168.250.19", 200},
+			{"192.168.250.20", 403},
+			{"10.1.2.3", 403},
+			{"203.0.113.2", 403},
+			{"fd00::2", 403},
+			{"2001:db8:10::2", 403},
+			{"fe80::2", 403},
+			{"127.0.0.1", 200},
+			{"::1", 200},
+		} {
+			t.Run(route+"/"+test.peer, func(t *testing.T) {
+				body, bearer := `{"schema":1}`, m.Token
+				if route == "/v2/controller" {
+					body, bearer = `{"action":"capabilities"}`, token
+				}
+				request := httptest.NewRequest("POST", route, strings.NewReader(body))
+				request.RemoteAddr = net.JoinHostPort(test.peer, "5000")
+				request.Header.Set("Authorization", "Bearer "+bearer)
+				request.Header.Set("X-GMSSH-Controller", id)
+				reply := httptest.NewRecorder()
+				handler.ServeHTTP(reply, request)
+				if reply.Code != test.status || test.status == 403 && !strings.Contains(reply.Body.String(), "SOURCE_DENIED") {
+					t.Fatal("pinned source boundary was not enforced", reply.Code, reply.Body.String())
+				}
+			})
+		}
+	}
+	if status, reply := controllerCall(t, b, "/v2/manage", controllerRequest{Action: "list"}, "", m.Token); status != 200 {
+		t.Fatal("loopback management was lost", reply)
+	}
+	request := httptest.NewRequest("GET", "/v1/health", nil)
+	request.RemoteAddr = "127.0.0.1:5000"
+	reply := httptest.NewRecorder()
+	handler.ServeHTTP(reply, request)
+	if reply.Code != 200 {
+		t.Fatal("loopback health was lost", reply.Code)
+	}
+}
+
+func TestPreservedFirewallRejectsInvalidPolicyAndOwnership(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		policy  string
+		changes map[string]any
+		remove  string
+	}{
+		{name: "null", policy: `null`},
+		{name: "empty", policy: `{}`},
+		{name: "schema", policy: `{"schema":2,"controllerAddress":"192.168.250.19","profiles":{"Domain":true,"Private":false,"Public":true}}`},
+		{name: "missing-schema", policy: `{"controllerAddress":"192.168.250.19","profiles":{"Domain":true,"Private":false,"Public":true}}`},
+		{name: "missing-address", policy: `{"schema":1,"profiles":{"Domain":true,"Private":false,"Public":true}}`},
+		{name: "public-address", policy: `{"schema":1,"controllerAddress":"203.0.113.2","profiles":{"Domain":true,"Private":false,"Public":true}}`},
+		{name: "loopback-address", policy: `{"schema":1,"controllerAddress":"127.0.0.1","profiles":{"Domain":true,"Private":false,"Public":true}}`},
+		{name: "ipv6-address", policy: `{"schema":1,"controllerAddress":"fd00::2","profiles":{"Domain":true,"Private":false,"Public":true}}`},
+		{name: "mapped-address", policy: `{"schema":1,"controllerAddress":"::ffff:192.168.250.19","profiles":{"Domain":true,"Private":false,"Public":true}}`},
+		{name: "noncanonical-address", policy: `{"schema":1,"controllerAddress":"192.168.250.019","profiles":{"Domain":true,"Private":false,"Public":true}}`},
+		{name: "all-enabled", policy: `{"schema":1,"controllerAddress":"192.168.250.19","profiles":{"Domain":true,"Private":true,"Public":true}}`},
+		{name: "missing-profiles", policy: `{"schema":1,"controllerAddress":"192.168.250.19"}`},
+		{name: "missing-profile", policy: `{"schema":1,"controllerAddress":"192.168.250.19","profiles":{"Domain":true,"Private":false}}`},
+		{name: "extra-profile", policy: `{"schema":1,"controllerAddress":"192.168.250.19","profiles":{"Domain":true,"Private":false,"Public":true,"Extra":false}}`},
+		{name: "lowercase-profile", policy: `{"schema":1,"controllerAddress":"192.168.250.19","profiles":{"Domain":true,"private":false,"Public":true}}`},
+		{name: "nonboolean-profile", policy: `{"schema":1,"controllerAddress":"192.168.250.19","profiles":{"Domain":true,"Private":0,"Public":true}}`},
+		{name: "null-profile", policy: `{"schema":1,"controllerAddress":"192.168.250.19","profiles":{"Domain":true,"Private":null,"Public":true}}`},
+		{name: "unknown-field", policy: `{"schema":1,"controllerAddress":"192.168.250.19","profiles":{"Domain":true,"Private":false,"Public":true},"allowAnyPrivate":true}`},
+		{name: "wrongcase-schema", policy: `{"Schema":1,"controllerAddress":"192.168.250.19","profiles":{"Domain":true,"Private":false,"Public":true}}`},
+		{name: "missing-ssh-controller", policy: syntheticPreservedFirewall, remove: "managedSSHControllerAddress"},
+		{name: "different-ssh-controller", policy: syntheticPreservedFirewall, changes: map[string]any{"managedSSHControllerAddress": "192.168.250.20"}},
+		{name: "mapped-ssh-controller", policy: syntheticPreservedFirewall, changes: map[string]any{"managedSSHControllerAddress": "::ffff:192.168.250.19"}},
+		{name: "missing-unified-state", policy: syntheticPreservedFirewall, remove: "unifiedPassword"},
+		{name: "null-unified-state", policy: syntheticPreservedFirewall, changes: map[string]any{"unifiedPassword": nil}},
+		{name: "unowned-preserve", policy: syntheticPreservedFirewall, changes: map[string]any{"managedAccountSid": ""}},
+		{name: "managed-mode", policy: syntheticPreservedFirewall, changes: map[string]any{"installationMode": "managed", "unifiedPassword": true}},
+		{name: "mismatched-sids", policy: syntheticPreservedFirewall, changes: map[string]any{"accountSid": "S-1-5-21-100-200-300-9999"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s, _ := preservedFirewallFixture(t)
+			path := filepath.Join(s.root, "agent.json")
+			raw, _ := os.ReadFile(path)
+			var agent map[string]any
+			json.Unmarshal(raw, &agent)
+			agent["preservedFirewall"] = json.RawMessage(test.policy)
+			for key, value := range test.changes {
+				agent[key] = value
+			}
+			delete(agent, test.remove)
+			raw, _ = json.Marshal(agent)
+			if err := os.WriteFile(path, raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := s.managed(); err == nil {
+				t.Fatal("invalid preserved firewall state was accepted")
+			}
+			for _, peer := range []string{"192.168.250.19", "192.168.250.20", "fd00::2", "2001:db8:10::2"} {
+				if s.allowedPeer(net.ParseIP(peer)) {
+					t.Fatal("invalid policy fell back to a broader source allowance", peer)
+				}
+			}
+		})
+	}
+}
+
+func TestSourcePolicyFailsClosedWithoutValidAgent(t *testing.T) {
+	for _, body := range []string{"missing", "{", "null", "{}"} {
+		t.Run(body, func(t *testing.T) {
+			s, _ := fixture(t)
+			if !s.allowedPeer(net.ParseIP("192.168.250.19")) {
+				t.Fatal("normal legacy private source was lost")
+			}
+			path := filepath.Join(s.root, "agent.json")
+			var err error
+			if body == "missing" {
+				err = os.Remove(path)
+			} else {
+				err = os.WriteFile(path, []byte(body), 0600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s.allowedPeer(net.ParseIP("192.168.250.19")) || s.allowedPeer(net.ParseIP("fd00::2")) {
+				t.Fatal("missing or invalid agent fell back to private sources")
+			}
+			if !s.allowedPeer(net.ParseIP("127.0.0.1")) {
+				t.Fatal("loopback source was lost")
+			}
+		})
+	}
+}
