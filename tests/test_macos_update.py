@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import shutil
 import struct
 import subprocess
 import sys
@@ -40,6 +41,19 @@ class MacUpdateTests(unittest.TestCase):
             (self.site / name / 'original.txt').write_text('original-runtime')
         (self.site / self.old_dist / 'METADATA').write_text(
             'Name: gmssh-windows-bridge\nVersion: ' + update.BASE_VERSION + '\n')
+        (self.site / update.PACKAGE / '__init__.py').write_text(
+            '__version__ = "' + update.BASE_VERSION + '"\n')
+        record = io.StringIO()
+        writer = csv.writer(record, lineterminator='\n')
+        for name in (update.PACKAGE, self.old_dist):
+            for item in sorted((self.site / name).rglob('*')):
+                if item.is_file():
+                    body = item.read_bytes()
+                    digest = base64.urlsafe_b64encode(hashlib.sha256(body).digest()).rstrip(b'=').decode()
+                    writer.writerow([item.relative_to(self.site).as_posix(), 'sha256=' + digest, len(body)])
+        writer.writerow(['../../../bin/gmssh-windows-bridge', 'sha256=not-read-outside-runtime', '123'])
+        writer.writerow([self.old_dist + '/RECORD', '', ''])
+        (self.site / self.old_dist / 'RECORD').write_text(record.getvalue())
         for name in update.APP_FILES:
             path = self.app / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -246,6 +260,294 @@ class MacUpdateTests(unittest.TestCase):
             args = ['update', '--wheel', str(wheel), '--app', str(self.app), '--rollback', str(backup)]
             with patch.object(sys, 'argv', args), patch.object(sys, 'platform', 'darwin'):
                 self.assertEqual(update.main(), 0)
+        self.assert_restored()
+
+    def test_rollback_rejects_missing_or_changed_runtime_before_replacing_any_files(self):
+        with patch.object(update, 'run', side_effect=self.fake_run):
+            backup = update.apply(self.state, self.new_files, self.dist)
+            current = {name: (self.app / name).read_bytes() for name in update.APP_FILES}
+            for name in (update.PACKAGE, self.old_dist):
+                original = backup / ('runtime-' + name)
+                with self.subTest(name=name, damage='missing'):
+                    moved = self.root / ('missing-' + name)
+                    original.rename(moved)
+                    try:
+                        with self.assertRaisesRegex(ValueError, '运行环境'):
+                            update.restore(self.state, backup)
+                    finally:
+                        moved.rename(original)
+                with self.subTest(name=name, damage='changed'):
+                    item = original / 'original.txt'
+                    saved = item.read_bytes()
+                    item.write_bytes(b'corrupted-backup')
+                    try:
+                        with self.assertRaisesRegex(ValueError, '运行环境'):
+                            update.restore(self.state, backup)
+                    finally:
+                        item.write_bytes(saved)
+                self.assertEqual({name: (self.app / name).read_bytes() for name in update.APP_FILES}, current)
+                self.assertEqual((self.site / update.PACKAGE / '__init__.py').read_bytes(),
+                                 self.new_files[update.PACKAGE + '/__init__.py'])
+                self.assertTrue((self.site / self.dist).is_dir())
+                self.assertFalse((backup / 'ROLLED_BACK').exists())
+
+
+    def test_rollback_can_resume_after_each_runtime_rename_and_repeat_without_displacing_evidence(self):
+        for boundary in range(1, 5):
+            with self.subTest(boundary=boundary):
+                case = type(self)()
+                case.setUp()
+                self.addCleanup(case.doCleanups)
+                rename = Path.rename
+                calls = 0
+
+                def interrupted(path, target):
+                    nonlocal calls
+                    result = rename(path, target)
+                    calls += 1
+                    if calls == boundary:
+                        raise OSError('synthetic interruption after runtime rename')
+                    return result
+
+                with patch.object(update, 'run', side_effect=case.fake_run):
+                    backup = update.apply(case.state, case.new_files, case.dist)
+                    with patch.object(Path, 'rename', interrupted):
+                        with self.assertRaises(OSError):
+                            update.restore(case.state, backup)
+                    update.restore(case.state, backup)
+                    evidence = {p.relative_to(backup).as_posix(): p.read_bytes()
+                                for p in backup.rglob('*') if p.is_file()}
+                    update.restore(case.state, backup)
+                    self.assertEqual({p.relative_to(backup).as_posix(): p.read_bytes()
+                                      for p in backup.rglob('*') if p.is_file()}, evidence)
+                case.assert_restored()
+
+
+    def test_rollback_restores_missing_signature_directory(self):
+        with patch.object(update, 'run', side_effect=self.fake_run):
+            backup = update.apply(self.state, self.new_files, self.dist)
+            shutil.rmtree(self.app / 'Contents/_CodeSignature')
+            update.restore(update.inspect(self.app, recovery=backup), backup)
+        self.assert_restored()
+
+
+    def test_failed_update_restores_after_each_runtime_rename(self):
+        for boundary in range(1, 5):
+            with self.subTest(boundary=boundary):
+                case = type(self)()
+                case.setUp()
+                self.addCleanup(case.doCleanups)
+                rename = Path.rename
+                calls = 0
+
+                def interrupted(path, target):
+                    nonlocal calls
+                    result = rename(path, target)
+                    calls += 1
+                    if calls == boundary:
+                        raise OSError('synthetic interruption after update rename')
+                    return result
+
+                with patch.object(update, 'run', side_effect=case.fake_run), \
+                        patch.object(Path, 'rename', interrupted):
+                    with self.assertRaisesRegex(OSError, 'synthetic interruption'):
+                        update.apply(case.state, case.new_files, case.dist)
+                case.assert_restored()
+
+
+    def test_rollback_conflicts_are_rejected_before_moving_either_runtime_component(self):
+        with patch.object(update, 'run', side_effect=self.fake_run):
+            backup = update.apply(self.state, self.new_files, self.dist)
+            for conflict in (backup / ('replaced-' + update.PACKAGE), self.site / self.old_dist):
+                with self.subTest(conflict=conflict.name):
+                    conflict.mkdir()
+                    (conflict / 'keep.txt').write_text('unrelated evidence')
+                    try:
+                        with self.assertRaisesRegex(ValueError, '目标已存在'):
+                            update.restore(self.state, backup)
+                        self.assertEqual((conflict / 'keep.txt').read_text(), 'unrelated evidence')
+                        self.assertTrue((backup / ('runtime-' + update.PACKAGE)).is_dir())
+                        self.assertTrue((backup / ('runtime-' + self.old_dist)).is_dir())
+                        self.assertTrue((self.site / self.dist).is_dir())
+                        self.assertFalse((backup / 'ROLLED_BACK').exists())
+                    finally:
+                        shutil.rmtree(conflict)
+            # An already-restored old dist-info and a still-installed new one
+            # is not a valid interrupted transaction; do not bless both versions.
+            (backup / ('runtime-' + self.old_dist)).rename(self.site / self.old_dist)
+            with self.assertRaisesRegex(ValueError, '目标已存在'):
+                update.restore(self.state, backup)
+            self.assertTrue((backup / ('runtime-' + update.PACKAGE)).is_dir())
+            self.assertTrue((self.site / self.dist).is_dir())
+            self.assertFalse((backup / 'ROLLED_BACK').exists())
+
+
+    def test_legacy_record_rejects_missing_unsafe_or_duplicate_owned_files(self):
+        with patch.object(update, 'run', side_effect=self.fake_run):
+            backup = update.apply(self.state, self.new_files, self.dist)
+            manifest = json.loads((backup / 'manifest.json').read_text())
+            manifest.pop('runtime', None)
+            (backup / 'manifest.json').write_text(json.dumps(manifest))
+            record = backup / ('runtime-' + self.old_dist) / 'RECORD'
+            original = record.read_text()
+            rows = original.splitlines(keepends=True)
+            for damaged in (''.join(rows[1:]), original + rows[0],
+                            original + update.PACKAGE + '/../outside,sha256=ignored,1\n',
+                            'not,a,valid,record\n'):
+                with self.subTest(damaged=damaged[-60:]):
+                    record.write_text(damaged)
+                    with self.assertRaisesRegex(ValueError, '运行环境'):
+                        update.restore(self.state, backup)
+                    self.assertTrue((self.site / self.dist).is_dir())
+                    self.assertFalse((backup / 'ROLLED_BACK').exists())
+                    self.assertNotIn('runtime', json.loads((backup / 'manifest.json').read_text()))
+            record.write_text(original)
+            # Unhashed bytecode may be absent/stale in pip's RECORD. It must
+            # remain a regular file and is fingerprinted at legacy recovery.
+            cache = backup / ('runtime-' + update.PACKAGE) / '__pycache__'
+            cache.mkdir()
+            (cache / '__init__.cpython-312.pyc').write_bytes(b'synthetic-bytecode')
+            with record.open('a') as handle:
+                handle.write(update.PACKAGE + '/__pycache__/missing.cpython-312.pyc,,\n')
+            update.restore(self.state, backup)
+        self.assert_restored()
+
+
+    def test_legacy_a40_backup_validates_installed_record_before_rollback(self):
+        with patch.object(update, 'run', side_effect=self.fake_run):
+            backup = update.apply(self.state, self.new_files, self.dist)
+            manifest = json.loads((backup / 'manifest.json').read_text())
+            manifest.pop('runtime', None)
+            (backup / 'manifest.json').write_text(json.dumps(manifest))
+            original = backup / ('runtime-' + update.PACKAGE) / 'original.txt'
+            body = original.read_bytes()
+            original.write_bytes(b'corrupt-legacy-backup')
+            with self.assertRaisesRegex(ValueError, '运行环境'):
+                update.restore(self.state, backup)
+            self.assertTrue((self.site / self.dist).is_dir())
+            self.assertFalse((backup / 'ROLLED_BACK').exists())
+            original.write_bytes(body)
+            update.restore(self.state, backup)
+            self.assertIn('runtime', json.loads((backup / 'manifest.json').read_text()))
+            update.restore(self.state, backup)
+        self.assert_restored()
+
+
+    def test_native_entry_update_recovers_after_asar_swap_before_metadata(self):
+        replace = update.replace_bytes
+        interrupted = False
+
+        def stop_after_asar(path, body, mode):
+            nonlocal interrupted
+            replace(path, body, mode)
+            if path == self.app / update.APP_FILES[0] and not interrupted:
+                interrupted = True
+                files, _ = update.read_asar(path)
+                for name, expected in update.native_entry_resources(self.new_files).items():
+                    self.assertEqual(files[name], expected, name)
+                self.assertEqual(files['launcher-config.json'], self.files['launcher-config.json'])
+                raise OSError('synthetic interruption after native ASAR swap')
+
+        with patch.object(update, 'run', side_effect=self.fake_run), \
+                patch.object(update, 'replace_bytes', side_effect=stop_after_asar):
+            with self.assertRaisesRegex(OSError, 'native ASAR swap'):
+                update.apply(self.state, self.new_files, self.dist)
+        self.assertTrue(interrupted)
+        self.assert_restored()
+        backup = self.prefix / '.gmssh-updates' / __version__
+        self.assertIn('runtime', json.loads((backup / 'manifest.json').read_text()))
+
+    def test_legacy_native_rollback_saves_fingerprints_atomically_and_resumes(self):
+        with patch.object(update, 'run', side_effect=self.fake_run):
+            backup = update.apply(self.state, self.new_files, self.dist)
+            files, _ = update.read_asar(self.app / update.APP_FILES[0])
+            for name, expected in update.native_entry_resources(self.new_files).items():
+                self.assertEqual(files[name], expected, name)
+            manifest_path = backup / 'manifest.json'
+            manifest = json.loads(manifest_path.read_text())
+            for name in ('runtime', 'baseVersion', 'targetVersion'):
+                manifest.pop(name, None)
+            manifest_path.write_text(json.dumps(manifest))
+            legacy = manifest_path.read_bytes()
+            current = {name: (self.app / name).read_bytes() for name in update.APP_FILES}
+            replace = os.replace
+
+            def fail_manifest(source, destination):
+                if Path(destination) == manifest_path:
+                    raise OSError('synthetic fingerprint commit failure')
+                return replace(source, destination)
+
+            with patch.object(os, 'replace', side_effect=fail_manifest):
+                with self.assertRaisesRegex(OSError, 'fingerprint commit'):
+                    update.restore(self.state, backup)
+            self.assertEqual(manifest_path.read_bytes(), legacy)
+            self.assertEqual({name: (self.app / name).read_bytes() for name in update.APP_FILES}, current)
+            self.assertTrue((backup / ('runtime-' + update.PACKAGE)).is_dir())
+            self.assertTrue((backup / ('runtime-' + self.old_dist)).is_dir())
+            self.assertFalse((backup / ('replaced-' + update.PACKAGE)).exists())
+            self.assertFalse(list(backup.glob('.gmssh-update-*')))
+            rename = Path.rename
+            calls = 0
+
+            def stop_after_package(path, target):
+                nonlocal calls
+                result = rename(path, target)
+                calls += 1
+                if calls == 2:
+                    raise OSError('synthetic interrupted legacy native rollback')
+                return result
+
+            with patch.object(Path, 'rename', stop_after_package):
+                with self.assertRaisesRegex(OSError, 'legacy native rollback'):
+                    update.restore(self.state, backup)
+            upgraded = json.loads(manifest_path.read_text())
+            self.assertEqual(update.runtime_fingerprint(self.site / update.PACKAGE),
+                             upgraded['runtime'][update.PACKAGE])
+            shutil.rmtree(self.app / 'Contents/_CodeSignature')
+            update.restore(update.inspect(self.app, recovery=backup), backup)
+            self.assert_restored()
+            evidence = {p.relative_to(backup).as_posix(): p.read_bytes()
+                        for p in backup.rglob('*') if p.is_file()}
+            update.restore(self.state, backup)
+            self.assertEqual({p.relative_to(backup).as_posix(): p.read_bytes()
+                              for p in backup.rglob('*') if p.is_file()}, evidence)
+
+    def test_wheel_version_assignments_and_metadata_are_checked_statically(self):
+        init = update.PACKAGE + '/__init__.py'
+        metadata = self.dist + '/METADATA'
+        for extra in (
+                {init: ('# "' + __version__ + '"\n__version__ = "' + update.BASE_VERSION + '"\n').encode()},
+                {metadata: ('Name: gmssh-windows-bridge\nVersion: ' + update.BASE_VERSION + '\n').encode()},
+                {metadata: ('Name: unrelated-package\nVersion: ' + __version__ + '\n').encode()},
+                {init: b'__version__ = (\n'}):
+            with self.subTest(files=list(extra)), self.assertRaisesRegex(ValueError, '版本'):
+                update.read_wheel(self.wheel(extra=extra))
+        body = ('__version__ = "' + __version__ + '"\nraise RuntimeError("must not execute")\n').encode()
+        files, _ = update.read_wheel(self.wheel(extra={init: body}))
+        self.assertEqual(files[init], body)
+
+    def test_version_record_conflicts_are_rejected_before_runtime_or_native_app_changes(self):
+        with patch.object(update, 'run', side_effect=self.fake_run):
+            with self.assertRaisesRegex(ValueError, '版本'):
+                update.apply(self.state, self.new_files, update.PACKAGE + '-0.4.0a39.dist-info')
+            self.assertFalse((self.prefix / '.gmssh-updates').exists())
+            self.assert_restored()
+            backup = update.apply(self.state, self.new_files, self.dist)
+            path = backup / 'manifest.json'
+            original = path.read_bytes()
+            current = {name: (self.app / name).read_bytes() for name in update.APP_FILES}
+            for key, value in [('baseVersion', '0.4.0a39'), ('targetVersion', '../outside')]:
+                manifest = json.loads(original)
+                manifest[key] = value
+                path.write_text(json.dumps(manifest))
+                with self.subTest(field=key), self.assertRaisesRegex(ValueError, '版本'):
+                    update.restore(self.state, backup)
+                self.assertEqual({name: (self.app / name).read_bytes() for name in update.APP_FILES}, current)
+                self.assertTrue((backup / ('runtime-' + update.PACKAGE)).is_dir())
+                self.assertTrue((self.site / self.dist).is_dir())
+                self.assertFalse((backup / 'ROLLED_BACK').exists())
+            path.write_bytes(original)
+            update.restore(self.state, backup)
         self.assert_restored()
 
     def wheel(self, extra=None, changed=False):

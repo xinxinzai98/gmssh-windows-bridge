@@ -2,6 +2,8 @@
 
 ## Unreleased — preserved Windows services and connection stability
 
+- Harden Mac updater recovery with runtime fingerprints, static legacy RECORD/version validation and durable backup metadata. Resume interrupted rollback without displacing already restored components, preserve replaced files as evidence, and recreate a missing signature directory. Retain complete native RustDesk entry resource updates, configuration/identity guards and reversible ASAR changes; supported a38 sources and package version remain unchanged.
+
 - Add a new-install path that creates the dedicated local administrator `gmssh` while preserving existing SSH, RustDesk, ToDesk and original users. Bind the new account SID independently from service ownership, verify separate SSH/desktop credentials, recover only owned precommit resources, and retain committed identity when activation is incomplete. Existing preserved installations keep their original accounts.
 - Expose the same installer core through an explicit administrator-only, target-bound `-NoUI` entry. Read both credentials only from UTF-8 standard input and reject unexpected fields without changing original service configuration, startup, host keys or passwords.
 - Allow only the explicit new-account preserve combination to use `-PreserveFirewallState` with an observed or explicitly provided RFC1918 controller IPv4. Record the actual Domain/Private/Public switches without changing them, reject malformed records or later drift, and restrict application access to that controller with pinned TLS and independent authorization. Default installs still reject disabled profiles; this option does not protect the preserved SSH/desktop services or enable their firewall.
