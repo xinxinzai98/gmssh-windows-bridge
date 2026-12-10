@@ -12,6 +12,7 @@
 - Share native bridge connection options across enrollment, password changes and address migration. Default unset timeouts to 30 seconds, preserve explicit user timeouts and restore the original value on migration failure.
 - Reuse monitor-lease acquisition for waiting and immediate queries; report a missing monitor promptly and distinguish controller timeouts from authentication, identity and connection failures.
 - Let paused compatibility-copy downloads save under a new name or location without reusing the old destination proof. Preserve the old partial destination, reject existing-file conflicts and retain prefix verification when the same target moves with a remounted volume.
+- Unify Windows tray management into a resizable service dashboard and controller permission details. Distinguish saved authorization from active channels, keep permission edits as confirmed drafts, preserve stale data on read failures without allowing writes, and clear temporary share codes when the window closes. Retain preserved-service password protections and the existing management protocol.
 - These changes remain unreleased; keep the package version at `0.4.0a40` and leave existing downloads unchanged.
 
 - Hand explicitly configured Windows devices to the installed Mac RustDesk client using a credential-free URI. Bind targets to exact device IDs and peer/account/controller identities; keep unconfigured devices embedded, terminal access intact, and refresh/restore free of external launches.

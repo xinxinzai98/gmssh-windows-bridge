@@ -38,7 +38,7 @@ if ($Action -ne 'Tray') {
             }
             ResetCode {
                 Add-Type -AssemblyName System.Windows.Forms
-                $resetDescription=if($preserved){'重置后旧 SSH 接入码不能再添加设备。已保存的原 SSH 密码和连接不会因此失效，请由原服务管理员管理；独立授权在「会话与授权」中撤销。'}else{'重置后旧连接码将无法再用于添加设备。已保存的共享密码连接保留；如需使其失效，请修改连接密码。独立授权请在「会话与授权」中撤销。'}
+                $resetDescription=if($preserved){'重置后旧 SSH 接入码不能再添加设备。已保存的原 SSH 密码和连接不会因此失效，请由原服务管理员管理；独立授权在「控制器与权限」中撤销。'}else{'重置后旧连接码将无法再用于添加设备。已保存的共享密码连接保留；如需使其失效，请修改连接密码。独立授权请在「控制器与权限」中撤销。'}
                 if ([Windows.Forms.MessageBox]::Show($resetDescription,'GMSSH Windows · 重置连接码','OKCancel') -ne 'OK') { return }
                 Reset-GMSSHConnectCode $root $dataRoot
                 [Windows.Forms.Clipboard]::SetText((Get-GMSSHConnectCode $root $dataRoot))
@@ -119,11 +119,15 @@ $menu.BackColor = $surface; $menu.ForeColor = [Drawing.Color]::WhiteSmoke
 $menu.Font = New-Object Drawing.Font('Segoe UI', 10)
 $panel = New-Object Windows.Forms.Form
 $panel.Text = 'GMSSH Windows'
-$panel.ClientSize = New-Object Drawing.Size(640, 606)
+$initialWidth=[Math]::Min([int]1060,[int]([Windows.Forms.Screen]::PrimaryScreen.WorkingArea.Width-48))
+$initialHeight=[Math]::Min([int]820,[int]([Windows.Forms.Screen]::PrimaryScreen.WorkingArea.Height-80))
+$panel.ClientSize = New-Object Drawing.Size($initialWidth,$initialHeight)
+$panel.MinimumSize = New-Object Drawing.Size(([Math]::Min(820,$initialWidth)),([Math]::Min(640,$initialHeight)))
+$panel.AutoScaleMode = 'Font'
 $panel.StartPosition = 'CenterScreen'
 $panel.Font = New-Object Drawing.Font('Segoe UI', 10)
 $panel.BackColor = $background; $panel.ForeColor = [Drawing.Color]::WhiteSmoke
-$panel.FormBorderStyle = 'FixedSingle'; $panel.MaximizeBox = $false
+$panel.FormBorderStyle = 'Sizable'; $panel.MaximizeBox = $true
 $panel.Icon = $tray.Icon
 Set-GMSSHDarkTitleBar $panel
 function New-AgentLabel($Parent, [string]$Text, [int]$X, [int]$Y, [int]$Width, [int]$Height) {
@@ -149,72 +153,88 @@ function New-AgentCard([int]$X, [int]$Y, [int]$Width, [int]$Height) {
     $panel.Controls.Add($card)
     return $card
 }
+# This block only constructs controls; the synthetic Windows preview runs it with fixtures.
+$buildAgentDashboard = {
 $logo = New-Object Windows.Forms.PictureBox
 $logo.SetBounds(24, 22, 40, 40); $logo.SizeMode = 'Zoom'
 try { $logo.Image = [Drawing.Image]::FromFile((Join-Path $root 'brand\gmssh.png')) }
 catch { $logo.Image = $panel.Icon.ToBitmap() }
 $panel.Controls.Add($logo)
-$title = New-AgentLabel $panel 'GMSSH Windows' 76 18 360 30
+$title = New-AgentLabel $panel 'GMSSH Windows' 76 16 480 32
 $title.Font = New-Object Drawing.Font('Segoe UI', 18, [Drawing.FontStyle]::Bold)
-$subtitle = New-AgentLabel $panel ('本机连接与服务管理 · '+$state.version) 77 51 360 22
+$subtitle = New-AgentLabel $panel ($state.computer+'  ·  '+$state.version+'  ·  '+$(if($preserved){'保留既有服务'}else{'本机服务管理'})) 77 52 650 24
 $subtitle.ForeColor = $muted
-$overall = New-AgentLabel $panel '正在读取状态' 440 28 176 25
-$overall.TextAlign = 'MiddleRight'
-$machine = New-AgentCard 24 86 592 142
-$machineName = New-AgentLabel $machine $env:COMPUTERNAME 18 12 556 30
-$machineName.Font = New-Object Drawing.Font('Segoe UI', 17, [Drawing.FontStyle]::Bold)
-$ipCaption = New-AgentLabel $machine 'IPv4 / IPv6' 18 55 98 22; $ipCaption.ForeColor = $muted
-$addressesLabel = New-AgentLabel $machine '正在读取…' 120 55 454 22
-$accountCaption = New-AgentLabel $machine '连接账号' 18 85 98 22; $accountCaption.ForeColor = $muted
-$role = if ($state.accountRole -eq 'Administrator') { '管理员' } else { '已有账号' }
-$accountLabel = New-AgentLabel $machine ($state.username + '（' + $role + '）') 120 85 454 22
-$passwordNote = if ($preserved) { '保留既有账号与服务；GMSSH 不修改原密码' } elseif ($state.unifiedPassword) { 'SSH 与桌面使用同一连接密码' } else { 'SSH 与桌面使用各自的密码' }
-$passwordHint = New-AgentLabel $machine $passwordNote 18 114 556 20; $passwordHint.ForeColor = $muted
-$sshCard = New-AgentCard 24 240 184 92
+$overall = New-AgentLabel $panel '正在读取状态' ($panel.ClientSize.Width-280) 28 252 28
+$overall.TextAlign = 'MiddleRight';$overall.Anchor='Top, Right'
+$sshCard = New-AgentCard 24 94 328 100
 $sshPort=22
 try{$sshPort=(Get-GMSSHConnectionInfo).sshPort}catch{}
-$sshTitle = New-AgentLabel $sshCard ('SSH 服务 · TCP '+$sshPort) 18 12 150 24
-$sshStatus = New-AgentLabel $sshCard '正在读取…' 18 45 150 27
-$sshStatus.Font = New-Object Drawing.Font('Segoe UI', 13, [Drawing.FontStyle]::Bold)
-$desktopCard = New-AgentCard 220 240 184 92
-$desktopTitle = New-AgentLabel $desktopCard '桌面服务' 18 12 150 24
-$desktopStatus = New-AgentLabel $desktopCard '正在读取…' 18 45 150 27
-$desktopStatus.Font = New-Object Drawing.Font('Segoe UI', 13, [Drawing.FontStyle]::Bold)
-$connectCard = New-AgentCard 416 240 200 92
-$connectTitle = New-AgentLabel $connectCard '连接码服务' 18 12 164 24
-$connectStatus = New-AgentLabel $connectCard '正在读取…' 18 45 164 27
-$connectStatus.Font = New-Object Drawing.Font('Segoe UI', 13, [Drawing.FontStyle]::Bold)
-$passwordLabel = if ($preserved) { '更新接入凭据' } elseif ($state.unifiedPassword) { '修改连接密码' } else { '修改桌面密码' }
-$copyLabel = if ($preserved) { '创建接入授权' } elseif ($withConnectionCode) { '复制连接码' } else { '复制连接信息' }
-$copy = New-AgentButton $panel $copyLabel 24 344 184 42 $true
-$share = New-AgentButton $panel '二维码分享' 220 344 184 42
-if($preserved){$share.Text='授权与二维码'}
-$change = New-AgentButton $panel $passwordLabel 416 344 200 42
-$capabilityText = if ($preserved) { "接入凭据加密保存在本机，仅分享给信任的人。`r`n暂停仅关闭 GMSSH 接入，原 SSH 与桌面继续运行。" } elseif ($state.unifiedPassword) { "连接码可反复使用，仅交给信任的人。`r`n修改连接密码或重置连接码后，旧码失效。" } else { "键鼠、文本剪贴板通过桌面端；文件通过 SSH。`r`n可用性以控制端连接为准。" }
-$capabilityNote = New-AgentLabel $panel $capabilityText 24 394 592 36
-$capabilityNote.ForeColor = $muted
-$activityTitle = New-AgentLabel $panel '本次会话活动' 24 434 592 22
-$activity = New-Object Windows.Forms.TextBox
-$activity.SetBounds(24, 461, 592, 38); $activity.Multiline = $true
-$activity.ReadOnly = $true; $activity.TabStop = $false; $activity.ScrollBars = 'Vertical'
-$activity.BorderStyle = 'None'; $activity.BackColor = $surface; $activity.ForeColor = $muted
-$activity.Font = New-Object Drawing.Font('Segoe UI', 9)
-$panel.Controls.Add($activity)
-$startButton = New-AgentButton $panel '启动后台服务' 24 511 132 30
-$stopButton = New-AgentButton $panel '停止后台服务' 168 511 132 30
-if($preserved){$startButton.Text='启用 GMSSH 接入';$stopButton.Text='暂停 GMSSH 接入'}
-$checkButton = New-AgentButton $panel '接入自检' 312 511 132 30
-$closeHint = New-AgentLabel $panel '关闭后服务继续运行' 456 515 160 24
-$closeHint.ForeColor = $muted; $closeHint.TextAlign = 'MiddleRight'
-$pingStatus = New-AgentLabel $panel 'ping（IPv4 / IPv6）：正在读取…' 24 558 252 28
-$pingStatus.ForeColor = $muted
-$ipv6Button = New-AgentButton $panel 'IPv6 接入' 288 552 144 34
-$ipv6Button.Visible = [bool]$state.unifiedPassword
-$ipv6Button.Add_Click({ Invoke-AgentAction IPv6Access })
-$pingButton = New-AgentButton $panel '允许 ping' 456 552 160 34
-$tooltip = New-Object Windows.Forms.ToolTip
+$sshTitle = New-AgentLabel $sshCard ('SSH 服务 · TCP '+$sshPort) 16 12 296 22
+$sshStatus = New-AgentLabel $sshCard '正在读取…' 16 42 296 28
+$sshStatus.Font = New-Object Drawing.Font('Segoe UI', 14, [Drawing.FontStyle]::Bold)
+$sshHint=New-AgentLabel $sshCard '共享密码 / 手动 SSH 通道' 16 74 296 20;$sshHint.ForeColor=$muted
+$desktopCard = New-AgentCard 364 94 328 100
+$desktopTitle = New-AgentLabel $desktopCard '桌面服务' 16 12 296 22
+$desktopStatus = New-AgentLabel $desktopCard '正在读取…' 16 42 296 28
+$desktopStatus.Font = New-Object Drawing.Font('Segoe UI', 14, [Drawing.FontStyle]::Bold)
+$desktopHint=New-AgentLabel $desktopCard '服务运行不代表控制器已获桌面权限' 16 74 296 20;$desktopHint.ForeColor=$muted
+$connectCard = New-AgentCard 704 94 328 100
+$connectTitle = New-AgentLabel $connectCard 'GMSSH 接入服务' 16 12 296 22
+$connectStatus = New-AgentLabel $connectCard '正在读取…' 16 42 296 28
+$connectStatus.Font = New-Object Drawing.Font('Segoe UI', 14, [Drawing.FontStyle]::Bold)
+$connectHint=New-AgentLabel $connectCard '连接码、独立控制器与权限管理' 16 74 296 20;$connectHint.ForeColor=$muted
+$serviceGrid=New-Object Windows.Forms.TableLayoutPanel
+$serviceGrid.SetBounds(18,94,($panel.ClientSize.Width-40),100);$serviceGrid.Anchor='Top, Left, Right';$serviceGrid.ColumnCount=3;$serviceGrid.RowCount=1
+for($column=0;$column -lt 3;$column++){[void]$serviceGrid.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Percent',([single](100.0/3)))))}
+$panel.Controls.Add($serviceGrid)
+$column=0
+foreach($card in @($sshCard,$desktopCard,$connectCard)){
+    $card.Margin=New-Object Windows.Forms.Padding(6,0,6,0)
+    foreach($label in $card.Controls){$label.Anchor='Top, Left, Right'}
+    $serviceGrid.Controls.Add($card,$column,0);$column++
+    $card.Dock='Fill'
+}
+$mainTabs=New-Object Windows.Forms.TabControl
+$mainTabs.SetBounds(20,212,($panel.ClientSize.Width-44),($panel.ClientSize.Height-232));$mainTabs.Anchor='Top, Bottom, Left, Right';$mainTabs.Padding=New-Object Drawing.Point(22,8)
+$controllersTab=New-Object Windows.Forms.TabPage;$controllersTab.Text='控制器与权限';$controllersTab.BackColor=$background
+$overviewTab=New-Object Windows.Forms.TabPage;$overviewTab.Text='服务与接入';$overviewTab.BackColor=$background;$overviewTab.AutoScroll=$true
+$mainTabs.TabPages.Add($controllersTab);$mainTabs.TabPages.Add($overviewTab);$panel.Controls.Add($mainTabs)
+$mainTabs.SelectedTab=$overviewTab
+$details=New-Object Windows.Forms.Panel;$details.SetBounds(0,0,980,558);$overviewTab.Controls.Add($details)
+$machineName = New-AgentLabel $details '本机接入信息' 24 20 700 30
+$machineName.Font = New-Object Drawing.Font('Segoe UI', 14, [Drawing.FontStyle]::Bold)
+$ipCaption = New-AgentLabel $details 'IPv4 / IPv6' 24 66 132 24;$ipCaption.ForeColor=$muted
+$addressesLabel=New-AgentLabel $details '正在读取…' 160 66 794 42
+$accountCaption=New-AgentLabel $details '连接账号' 24 118 132 24;$accountCaption.ForeColor=$muted
+$role=if($state.accountRole -eq 'Administrator'){'管理员'}else{'已有账号'}
+$accountLabel=New-AgentLabel $details ($state.username+'（'+$role+'）') 160 118 794 24
+$passwordNote=if($preserved){'保留既有账号与服务；GMSSH 不修改原密码。暂停接入只关闭 GMSSH 通道。'}elseif($state.unifiedPassword){'SSH 与桌面使用同一连接密码。'}else{'SSH 与桌面使用各自的密码。'}
+$passwordHint=New-AgentLabel $details $passwordNote 24 158 930 40;$passwordHint.ForeColor=$muted
+$passwordLabel=if($preserved){'更新接入凭据'}elseif($state.unifiedPassword){'修改连接密码'}else{'修改桌面密码'}
+$copyLabel=if($preserved){'创建接入授权'}elseif($withConnectionCode){'复制连接码'}else{'复制连接信息'}
+$copy=New-AgentButton $details $copyLabel 24 212 216 38 $true
+$share=New-AgentButton $details $(if($preserved){'授权与二维码'}else{'二维码分享'}) 252 212 216 38
+$change=New-AgentButton $details $passwordLabel 480 212 216 38
+$sessionsButton=New-AgentButton $details '管理控制器权限' 708 212 246 38
+$capabilityText=if($preserved){'新建授权默认只允许查看桌面；终端、文件和键鼠请在“控制器与权限”中明确选择并保存。'}elseif($withConnectionCode){'连接码可反复使用，仅交给信任的人。独立授权控制器的权限在另一页单独管理。'}else{'键鼠、文本剪贴板通过桌面端；文件通过 SSH。可用性以控制端连接为准。'}
+$capabilityNote=New-AgentLabel $details $capabilityText 24 264 930 40;$capabilityNote.ForeColor=$muted
+$startButton=New-AgentButton $details $(if($preserved){'启用 GMSSH 接入'}else{'启动后台服务'}) 24 320 216 36
+$stopButton=New-AgentButton $details $(if($preserved){'暂停 GMSSH 接入'}else{'停止后台服务'}) 252 320 216 36
+$checkButton=New-AgentButton $details '接入自检' 480 320 216 36
+$closeHint=New-AgentLabel $details '关闭窗口后服务继续运行' 708 324 246 28;$closeHint.ForeColor=$muted
+$pingStatus=New-AgentLabel $details 'ping（IPv4 / IPv6）：正在读取…' 24 378 430 42;$pingStatus.ForeColor=$muted
+$ipv6Button=New-AgentButton $details 'IPv6 接入' 480 378 216 34;$ipv6Button.Visible=[bool]$state.unifiedPassword
+$pingButton=New-AgentButton $details '允许 ping' 708 378 246 34
+$activityTitle=New-AgentLabel $details '最近操作 · 仅本次托盘会话' 24 442 930 24
+$activity=New-Object Windows.Forms.TextBox
+$activity.SetBounds(24,476,930,60);$activity.Multiline=$true;$activity.ReadOnly=$true;$activity.TabStop=$false;$activity.ScrollBars='Vertical'
+$activity.BorderStyle='None';$activity.BackColor=$surface;$activity.ForeColor=$muted;$activity.Font=New-Object Drawing.Font('Segoe UI',9);$details.Controls.Add($activity)
+$tooltip=New-Object Windows.Forms.ToolTip
 $tooltip.SetToolTip($pingButton,'允许任何来源向本机发送 IPv4 / IPv6 ping 回显请求。仅管理 GMSSH 自身的回显规则；实际可达性仍以控制端测试为准。')
 $tooltip.SetToolTip($ipv6Button,'局域网 IPv6 自动支持；跨网段时指定允许接入的管理端 IPv6 来源。')
+}
+. $buildAgentDashboard
+$ipv6Button.Add_Click({ Invoke-AgentAction IPv6Access })
 $script:lastServiceStatus = ''
 $script:lastStatusError = ''
 function Add-AgentActivity([string]$Message) {
@@ -241,10 +261,16 @@ function Refresh-Status {
         $connectStatus.Text = $codeHealth.state
         $connectStatus.ForeColor = if ($codeHealth.ready) { $online } else { $warning }
         $tooltip.SetToolTip($connectStatus,$codeHealth.detail)
+        if($controllerView -and -not $codeHealth.ready){
+            $controllerView.editor.ready=$false
+            $controllerView.editor.message='接入服务未就绪。已保留表单选择；服务恢复后请刷新核对。'
+            & $controllerView.populate
+        }
         $ready = $ssh.Status -eq 'Running' -and $desktop.Status -eq 'Running' -and $codeHealth.ready
-        $overall.Text = if ($ready) { '服务运行中' } elseif ($codeHealth.state -eq '未启用') { '连接码待启用' } else { '部分服务未就绪' }
+        $overall.Text = if ($ready) { '服务运行中 · 权限单独管理' } elseif ($codeHealth.state -eq '未启用') { '连接码待启用' } else { '部分服务未就绪' }
         $overall.ForeColor = if ($ready) { $online } else { $warning }
         $tray.Text = 'GMSSH Windows · ' + $overall.Text
+        $connectHint.Text = if($codeHealth.ready){'管理服务就绪 · 控制器权限单独保存'}else{$codeHealth.detail}
         $startButton.Enabled = $start.Enabled = [bool]($ssh -and $desktop -and ($ssh.Status -ne 'Running' -or $desktop.Status -ne 'Running' -or $codeHealth.state -eq '未就绪'))
         $stopButton.Enabled = $stop.Enabled = [bool]($ssh -and $desktop -and ($ssh.Status -eq 'Running' -or $desktop.Status -eq 'Running' -or ($state.unifiedPassword -and $codeHealth.ready)))
         if($preserved){$startButton.Enabled=$start.Enabled=-not $codeHealth.ready;$stopButton.Enabled=$stop.Enabled=$codeHealth.ready}
@@ -253,6 +279,9 @@ function Refresh-Status {
         $script:lastStatusError = ''
     } catch {
         $overall.Text = '状态读取失败'; $overall.ForeColor = $warning
+        foreach($label in @($sshStatus,$desktopStatus,$connectStatus)){$label.Text='状态未知';$label.ForeColor=$warning}
+        $connectHint.Text='请运行接入自检或稍后刷新'
+        if($controllerView){$controllerView.editor.ready=$false;& $controllerView.populate}
         $tray.Text = 'GMSSH Windows · 状态读取失败'
         $startButton.Enabled = $start.Enabled = $false
         $stopButton.Enabled = $stop.Enabled = $false
@@ -269,6 +298,8 @@ function Refresh-Status {
     }
 }
 function Invoke-AgentAction([string]$Name) {
+    if($script:agentActionBusy){return $false}
+    $script:agentActionBusy=$true
     $operation=$null;$panelWasEnabled=$panel.Enabled;$menuWasEnabled=$menu.Enabled
     try {
         $panel.Enabled=$menu.Enabled=$false;$panel.UseWaitCursor=$true
@@ -291,7 +322,7 @@ function Invoke-AgentAction([string]$Name) {
         [void][Windows.Forms.MessageBox]::Show('操作未完成，请检查管理员授权和服务状态。', 'GMSSH Windows')
         Refresh-Status
         return $false
-    } finally {$panel.UseWaitCursor=$false;$panel.Enabled=$panelWasEnabled;$menu.Enabled=$menuWasEnabled;if($operation){$operation.Dispose()}}
+    } finally {$script:agentActionBusy=$false;$panel.UseWaitCursor=$false;$panel.Enabled=$panelWasEnabled;$menu.Enabled=$menuWasEnabled;if($operation){$operation.Dispose()}}
 }
 function Show-Panel {
     Refresh-Status
@@ -311,13 +342,18 @@ $aiPause.Add_Click({
     }catch{Add-AgentActivity 'AI 控制状态未能修改。'}
 })
 $aiPause.Text=if(Test-Path -LiteralPath $aiPausePath){'恢复 AI 桌面控制'}else{'暂停 AI 桌面控制'}
+$controllerView=$null
 if (Test-Path (Join-Path $root 'controller-panel.ps1')) {
     . (Join-Path $root 'controller-panel.ps1')
-    $sessionsMenu = $menu.Items.Add('会话与独立授权'); $sessionsMenu.Add_Click({ Show-GMSSHControllers })
-    $closeHint.Visible = $false
-    $sessionsButton = New-AgentButton $panel '会话与授权' 456 511 160 30
-    $sessionsButton.Add_Click({ Show-GMSSHControllers })
-    $tooltip.SetToolTip($sessionsButton,'管理当前独立授权会话；关闭窗口后后台服务继续运行')
+    $controllerView=New-GMSSHControllersView $controllersTab
+    $sessionsMenu=$menu.Items.Add('控制器与权限');$sessionsMenu.Add_Click({Show-GMSSHControllers})
+    $sessionsButton.Add_Click({Show-GMSSHControllers})
+    $mainTabs.Add_SelectedIndexChanged({
+        if($mainTabs.SelectedTab -eq $controllersTab -and $controllerView.editor.observed -eq '尚未读取'){& $controllerView.refreshAction}
+    })
+} else {
+    $sessionsButton.Enabled=$false
+    [void](New-AgentLabel $controllersTab '独立授权组件缺失，请运行升级 / 修复。现有服务保持不变。' 24 24 920 48)
 }
 $password = $menu.Items.Add($passwordLabel); $password.Add_Click({ if($preserved){Invoke-AgentAction EnableCode}else{Invoke-AgentAction Password} })
 if ($withConnectionCode) { $resetCode = $menu.Items.Add('重置连接码'); $resetCode.Add_Click({ Invoke-AgentAction ResetCode }) }
@@ -331,7 +367,7 @@ $qrMenu = $menu.Items.Add('二维码分享'); $qrMenu.Add_Click({ Show-Connectio
 if($preserved){$qrMenu.Text='SSH 接入码二维码（桌面单独认证）'}
 if (-not $preserved -and $state.managedAccountSid -and -not $state.unifiedPassword) {
     $sshPassword = $menu.Items.Add('修改 SSH 密码'); $sshPassword.Add_Click({ Invoke-AgentAction SSHPassword })
-    $sshChange = New-AgentButton $sshCard '修改 SSH 密码' 160 48 110 28
+    $sshChange = New-AgentButton $details '修改 SSH 密码' 708 118 246 30
     $sshChange.Font = New-Object Drawing.Font('Segoe UI', 9)
     $sshChange.Add_Click({ Invoke-AgentAction SSHPassword })
 }
@@ -354,7 +390,12 @@ if(Test-Path (Join-Path $root 'uninstall-windows.ps1')){
 }
 $exit = $menu.Items.Add('退出托盘（服务继续运行）'); $exit.Add_Click({ $context.ExitThread() })
 $tray.Add_DoubleClick({ Show-Panel })
-$panel.Add_FormClosing({ param($sender,$event); $event.Cancel = $true; $panel.Hide() })
+$panel.Add_FormClosing({
+    param($sender,$event)
+    $event.Cancel = $true
+    if($controllerView){Clear-GMSSHControllerShare $controllerView.editor;& $controllerView.render}
+    $panel.Hide()
+})
 $change.Add_Click({ if($preserved){Invoke-AgentAction EnableCode}else{Invoke-AgentAction Password} })
 function Show-ConnectionQR {
     $form = $null; $picture = $null; $stream = $null; $bytes = $null; $image = $null; $code = $null
