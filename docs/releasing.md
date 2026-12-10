@@ -1,17 +1,26 @@
 # 发布检查
 
-## 0.4.0a40 Mac 控制端 Alpha 候选
+## 0.4.0a45 P1 Alpha 候选
 
-当前整理对象为 0.4.0a40 Mac 控制端，发行状态以 Releases 为准。修复现有 0.4.0a38 标准标识及已知 preview.unlock225 预览标识的原位更新入口，包内有首装和更新命令；本次用户授权发布 Mac 更新，不附带新的 Windows 安装器。本地构建与净化检查不代表 GitHub CI 已通过，原生验收结果与适用范围单独记录在 Release。具体范围见[本版说明](release-0.4.0a40.md)。
+当前整理对象为 **0.4.0a45 P1 Alpha 候选（未发布）**，基于已合入 T1–T4 的 `main@b184b9e4`。本轮只在工作分支统一版本与文档，在隔离临时目录构建 wheel、Mac ZIP 与公开源码 ZIP，并检查 RECORD、SHA-256、完整资源和路径；不推送、不建 PR/tag/Release、不构建 Windows 安装器或操作设备。两种既有 a38 来源继续受原位更新、指纹及回滚保护；具体范围见[候选说明](release-0.4.0a45.md)。
 
-普通使用者入口见[安装与接入](getting-started.md)。源码留在 Git；可执行安装包、源码 ZIP、wheel 与 SHA-256 清单放到 GitHub 的Alpha 预发布 Release。发布范围只包含项目源码目录和新构建的通用附件，保留开发者现有环境。
+普通使用者入口见[安装与接入](getting-started.md)。源码留在 Git；可执行安装包、源码 ZIP、wheel 与 SHA-256 清单放到 GitHub 的Alpha 预发布 Release。未来获授权发布时，范围只包含项目源码目录和新构建的通用附件，保留开发者现有环境。
 
 - `tools/build_share_bundle.py` 从允许的源码目录创建导出包，排除用户配置、密钥、数据库、日志、应用副本和构建缓存。它检查开发者绝对路径、私钥格式和访问令牌格式；可用仓库外的私有字符串清单进一步检查已知设备信息。检查不代替人工审查。
 - Mac ZIP 只包含本项目 wheel、首装／更新命令、依赖版本和说明。现有 0.4.0a38 更新复用其独立环境，备份自有组件、增强 ASAR、签名资源与主程序后替换，保留配置、原版资源和 UUID；失败恢复旧内容。使用者本机生成的 `.app` 属于安装结果，不作为通用附件。
 - 公共 Windows 包使用 `--public-release --runtime-source microsoft`，强制 `LocalSubnet`、无指定电脑或预设设备模式，且不捆绑 VC++ 安装文件。0.4.0a33 在运行时核对既有服务后提供保留接入；保留模式不安装运行库。新装时已满足要求的运行库直接复用，否则从固定微软 HTTPS 地址获取并核对 SHA-256 和签名。
 - 未取得对应许可时不发布完整原版 GMSSH Mac 程序。0.4.0a34 固定使用 RustDesk `1.5.1+68` nightly 引擎，保持原文件，旁边提供 [AGPL-3.0](https://github.com/rustdesk/rustdesk/blob/53996e3c404ea5083df0775057e4149e49102084/LICENCE) 与[对应源码和构建说明](https://github.com/rustdesk/rustdesk/tree/53996e3c404ea5083df0775057e4149e49102084)，包括引用的子模块。微软运行库的[再分发限制](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files)是公共包改用官方获取的原因。
 
-源码检查与发布包导出：
+本轮 Mac / wheel / 源码候选导出（wheel 先从干净公开源码副本构建，输出目录必须是仓库外的新目录）：
+
+```bash
+python tools/build_share_bundle.py --check-only
+python tools/build_share_bundle.py \
+  --wheel /path/to/clean-wheel/gmssh_windows_bridge-0.4.0a45-py3-none-any.whl \
+  --output /path/to/new-a45-candidate
+```
+
+以下 Windows 完整包构建命令只供后续单独获授权、备齐固定依赖与验收条件时使用：
 
 ```bash
 python tools/build_share_bundle.py --check-only
@@ -68,7 +77,7 @@ Windows 内部引擎保留 RustDesk 的原始二进制，不声称自己实现�
 ```bash
 python -m unittest discover -s tests -v
 python -m pip wheel . --no-deps --wheel-dir dist
-python -m pip install --force-reinstall --no-deps dist/gmssh_windows_bridge-0.4.0a40-py3-none-any.whl
+python -m pip install --force-reinstall --no-deps dist/gmssh_windows_bridge-0.4.0a45-py3-none-any.whl
 python -I -m gmssh_windows_bridge --help
 python -I -m gmssh_windows_bridge --version
 ```
@@ -79,8 +88,8 @@ CI 的 Linux Go 任务还会安装本项目的 Python 桌面依赖，并运行 `
 
 ## 候选交付清单
 
-- `GMSSH-Mac-Setup-0.4.0a40.zip`：本项目 wheel、首装／更新命令、固定依赖和使用说明；不包含完整 App 或设备配置。首装入口保留已有同名 App，更新入口仅支持现有 0.4.0a38 独立增强端。
-- `GMSSH-Source-0.4.0a40.zip`、同版本 wheel、说明和 `SHA256SUMS`：从允许的源码边界导出，逐项核对版本及内容。
-- 本次 Mac 更新不附带新 Windows 安装器；Windows 端继续使用既有安装。重新发布 Windows 安装器时，另按上方两端依赖和原生验收流程构建核验。
+- `GMSSH-Mac-Setup-0.4.0a45.zip`：本项目 wheel、首装／更新命令、固定依赖和使用说明；不包含完整 App 或设备配置。首装入口保留已有同名 App，更新入口仅支持现有 0.4.0a38 独立增强端。
+- `GMSSH-Source-0.4.0a45.zip`、同版本 wheel、说明和 `SHA256SUMS`：从允许的源码边界导出，逐项核对版本及内容。
+- 本轮候选自检不构建新 Windows 安装器；不得将历史 Windows 附件重命名为 a45。重新发布 Windows 安装器时，另按上方两端依赖和原生验收流程构建核验。
 
-从干净源码目录重建 Web 资源，核对其与提交候选相同，再构建 wheel 和 Windows helper。安装器与源码、离线组件、桌面引擎及隐私检查都通过后，才把附件列为本地可交付候选。源码改动后须重新导出，不能只换旧文件名或校验值。提交、推送、创建标签与 Release 仍按各自授权执行；当前候选没有可宣称通过的远端 CI 运行。
+从干净源码目录重建 Web 资源，核对其与提交候选相同，再构建 wheel 和 Windows helper。安装器与源码、离线组件、桌面引擎及隐私检查都通过后，才把附件列为本地可交付候选。源码改动后须重新导出，不能只换旧文件名或校验值。提交、推送、创建标签与 Release 仍按各自授权执行；a45 本轮没有触发远端 CI；此前主线绿色运行不能记为本次候选 CI 通过。
