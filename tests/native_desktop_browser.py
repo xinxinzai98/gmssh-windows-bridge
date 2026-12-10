@@ -8,6 +8,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
@@ -17,6 +18,65 @@ from native_desktop_payloads import packaged_resources
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def contrast(foreground, background):
+    def luminance(color):
+        rgb = [float(value) for value in re.findall(r'[\d.]+', color)]
+        assert len(rgb) == 3 or len(rgb) == 4 and rgb[3] == 1, color
+        linear = [value / 255 / 12.92 if value / 255 <= .04045 else ((value / 255 + .055) / 1.055) ** 2.4 for value in rgb[:3]]
+        return sum(value * weight for value, weight in zip(linear, [.2126, .7152, .0722]))
+    a, b = sorted([luminance(foreground), luminance(background)])
+    return (b + .05) / (a + .05)
+
+
+def check_dialog(page, dialog, width, height):
+    dialog.evaluate('(node) => node.scrollTop = 0')
+    box = dialog.bounding_box()
+    assert abs(box['x'] - (width - box['width']) / 2) <= 1, box
+    assert abs(box['y'] - (height - box['height']) / 2) <= 1, box
+    assert 0 <= box['x'] and box['x'] + box['width'] <= width
+    assert 0 <= box['y'] and box['y'] + box['height'] <= height
+    assert dialog.locator('h2').bounding_box()['y'] >= 32, 'title overlaps the window controls'
+    assert dialog.evaluate('(node) => node.scrollWidth <= node.clientWidth'), 'dialog overflows horizontally'
+    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+    styles = {}
+    for name in ['取消', '保存', '保存并打开']:
+        button = dialog.get_by_role('button', name=name, exact=True)
+        metrics = lambda: button.evaluate('''node => {
+            const s = getComputedStyle(node);
+            return {color:s.color, background:s.backgroundColor, border:s.borderStyle,
+                radius:parseFloat(s.borderRadius), cursor:s.cursor};
+        }''')
+        normal = metrics()
+        assert normal['border'] == 'solid' and normal['radius'] >= 4, normal
+        ratios = {'normal': contrast(normal['color'], normal['background'])}
+        button.hover()
+        hovered = metrics()
+        assert hovered['background'] != normal['background'], hovered
+        ratios['hover'] = contrast(hovered['color'], hovered['background'])
+        button.evaluate('(node) => node.disabled = true')
+        try:
+            disabled = metrics()
+            assert disabled['cursor'] == 'not-allowed', disabled
+            ratios['disabled'] = contrast(disabled['color'], disabled['background'])
+        finally:
+            button.evaluate('(node) => node.disabled = false')
+        assert min(ratios.values()) >= 4.5, (name, ratios)
+        styles[name] = {'background': normal['background'], 'contrast': ratios}
+        page.mouse.move(0, 0)
+    assert styles['保存并打开']['background'] != styles['保存']['background']
+    dialog.locator('input').focus()
+    page.keyboard.press('Tab')
+    cancel = dialog.get_by_role('button', name='取消', exact=True)
+    expect(cancel).to_be_focused()
+    assert cancel.evaluate('''node => {
+        const s = getComputedStyle(node);
+        return node.matches(':focus-visible') && s.outlineStyle === 'solid' && parseFloat(s.outlineWidth) >= 2;
+    }'''), 'keyboard focus must be visible'
+    save = dialog.get_by_role('button', name='保存并打开', exact=True)
+    save.scroll_into_view_if_needed()
+    button = save.bounding_box()
+    assert 0 <= button['y'] and button['y'] + button['height'] <= height
+    return {'viewport': [width, height], 'box': box, 'buttons': styles, 'keyboardFocusVisible': True}
 
 
 def run(output, chromium, legacy_ref):
@@ -38,6 +98,8 @@ def run(output, chromium, legacy_ref):
                     errors = []
                     page.on('pageerror', lambda error: errors.append(str(error)))
                     page.goto(address, wait_until='networkidle')
+                    # Reproduce the host page reset without relying on vendor CSS.
+                    page.add_style_tag(content='*{margin:0;padding:0}button{color:#000;background:transparent;border:0;border-radius:0}')
                     if label == 'rolled-back':
                         page.locator('[data-windows-machine] iframe').wait_for()
                         assert page.locator('.gm-native-desktop-dialog').count() == 0
@@ -55,16 +117,13 @@ def run(output, chromium, legacy_ref):
                             raise AssertionError(result)
                         dialog = page.get_by_role('dialog', name='RustDesk 连接设置')
                         expect(dialog).to_be_visible()
-                        for width, height in [(1440, 900), (420, 700), (360, 400)]:
+                        layouts = []
+                        for width, height in [(1440, 900), (420, 700), (360, 400), (360, 240)]:
                             page.set_viewport_size({'width': width, 'height': height})
-                            save = dialog.get_by_role('button', name='保存并打开', exact=True)
-                            save.scroll_into_view_if_needed()
-                            box, button = dialog.bounding_box(), save.bounding_box()
-                            assert 0 <= box['x'] and box['x'] + box['width'] <= width
-                            assert 0 <= button['y'] and button['y'] + button['height'] <= height
-                            assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+                            layouts.append(check_dialog(page, dialog, width, height))
                             page.screenshot(path=str(output / f'{label}-{width}x{height}.png'))
-                        result['layoutViewports'] = [[1440, 900], [420, 700], [360, 400]]
+                        result['layoutViewports'] = [layout['viewport'] for layout in layouts]
+                        result['dialogStyles'] = layouts
                         results[label] = result
                     assert not errors, errors
                 finally:

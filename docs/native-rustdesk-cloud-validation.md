@@ -44,3 +44,14 @@ python3 tests/workspace_toolbar_browser.py --output /tmp/gmssh-native-toolbar-fi
 - 本轮功能合成检查通过。主工作流既有 Windows 9 failures/2 errors、fail-fast 取消及 Go 偶发撤销断言逐项见 [CI 基线对照](native-rustdesk-ci-baseline.md)，不冒充全平台 CI 成功。Mac LaunchServices 冷/热启动、官方客户端 URI 接收、真实身份/认证与画面、真实签名和安装升级仍待用户本机单独验收；独立托管 runner 的定向验证在 PR 中报告。
 
 本候选交付固定 PR head 供独立复审，暂不合并；没有发布或操作真实设备。
+
+## 2026-12-10：RustDesk 1.5.0 URI 与设置弹窗回归
+
+本次修复基于 `origin/main@2381886be95cd1007585c48a291f50fa541cfc02`。用户的 macOS 实机验收发现官方 RustDesk 1.5.0 按字面读取 URI 路径，不能识别被编码的地址分隔符；页面 reset 还使设置弹窗贴到左上角、按钮缺少可读配色。本轮云端没有操作设备。
+
+- `nativeUri()` 直接拼接严格校验后的目标，保留合法冒号与方括号。仍拒绝凭据、查询、片段、路径、空白和控制字符；额外拒绝 `net.isIP()` 会接受的含 `%` IPv6 zone 标识。单测核对五种目标的原始 URI 及 IPv4/IPv6 带端口的 LaunchServices 参数，不再先解码掩盖错误。
+- 设置弹窗显式 `margin:auto`，按钮具有独立的普通、hover、focus-visible 和 disabled 样式，突出“保存并打开”。通过前端构建同步随包镜像，源码与镜像逐字节相同。
+- 修复前新增 Node 回归为 9 通过、3 失败；Chromium 在 reset 下复现弹窗 `(0, 0)`。修复后原生模块 12 项通过，`quick` 的 Python 12 项、Node 29 项全部通过，均无失败或跳过；TypeScript/Vite 构建和公开源码检查（404 文件）通过。
+- 前端全量 Node 回归共 192 项：189 通过、0 失败，3 项因未配置真实 SMB 挂载而跳过；未将跳过项计为通过。本轮未重跑完整 Python/Go 套件。
+- Chromium 使用合成初装/升级 ASAR 各通过 33 项交互检查，历史回退 3 项通过；在全局 reset 下，各检查 1440×900、420×700、360×400、360×240 四种视口。弹窗居中、标题避开窗口控制区，无横向溢出；短窗内部可滚动到按钮。按钮普通/hover/disabled 的最低文字对比度为 5.17:1，键盘焦点可见；已打开宽窗和短窗截图核对。
+- 初装与升级资源摘要、旧 ASAR 的 9 份模块解析及相对 require 图、回退界面仍由现有夹具验证。云端结果不能替代修复后的官方 RustDesk 1.5.0 本机交接和出画复测。本次不改权限、身份绑定、显式点击、恢复或更新器契约，不创建 tag 或 Release。

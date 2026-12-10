@@ -15,11 +15,14 @@ test('native handoff persists only target and device identity, then delegates wi
   assert.deepEqual(opened,['123456789']);assert.deepEqual(JSON.parse(fs.readFileSync(restored.file)),{schema:1,targets:{[id]:{identity:'SHA256:synthetic-device',target:'123456789'}}});
   assert.equal(fs.statSync(restored.file).mode&0o777,0o600);
 });
-test('native URI accepts ID and IPv4/IPv6 with ports and cannot carry credentials or server overrides',()=>{
-  for(const [target,expected]of [['123456789','123456789'],['192.0.2.42:21118','192.0.2.42:21118'],['2001:db8::42','[2001:db8::42]'],['[2001:db8::42]:21118','[2001:db8::42]:21118']]){
-    const uri=new URL(nativeUri(target));assert.equal(decodeURIComponent(uri.pathname),'/new/'+expected);assert.equal(uri.hostname,'connection');assert.equal(uri.search,'');assert.equal(uri.hash,'');
+test('native URI preserves the literal ID and IPv4/IPv6 address syntax RustDesk consumes',()=>{
+  for(const [target,expected]of [['123456789','123456789'],['192.0.2.42','192.0.2.42'],['192.0.2.42:21118','192.0.2.42:21118'],['2001:db8::42','[2001:db8::42]'],['[2001:db8::42]:21118','[2001:db8::42]:21118']]){
+    const value=nativeUri(target);assert.equal(value,'rustdesk://connection/new/'+expected);
+    const uri=new URL(value);assert.equal(uri.pathname,'/new/'+expected);assert.equal(uri.hostname,'connection');assert.equal(uri.search,'');assert.equal(uri.hash,'');
   }
-  for(const target of ['123?password=private','123@remote','rustdesk://config/private','--password value','123/terminal','192.0.2.42:0','[2001:db8::42]:65536','a\nb',' 123456789'])assert.throws(()=>nativeUri(target));
+});
+test('native URI rejects credentials, overrides, encoded delimiters and IPv6 zone identifiers',()=>{
+  for(const target of ['123?password=private','123@remote','rustdesk://config/private','--password value','123/terminal','123\\terminal','123#server=bad','123%3Fpassword=bad','fe80::1%en0','[fe80::1%en0]','192.0.2.42:0','[2001:db8::42]:65536','a\nb','a\rb','a\0b','123 456',' 123456789'])assert.throws(()=>nativeUri(target),{code:'INVALID_NATIVE_TARGET'},target);
 });
 test('native handoff validates exact request and owned device before writing or opening',async t=>{
   let launches=0;const f=fixture(t,async()=>launches++);
@@ -57,13 +60,17 @@ test('malformed or linked local configuration is preserved and cannot be used to
 test('the LaunchServices boundary selects the installed client and passes only a credential-free URI',async()=>{
   const calls=[],home='/synthetic/home';
   const options={platform:'darwin',home,exists:p=>p===home+'/Applications/RustDesk.app/Contents/MacOS/RustDesk',execute:(...args)=>{calls.push(args.slice(0,3));args[3](null);}};
+  await launchRustDesk('192.0.2.42:21118',options);
   await launchRustDesk('[2001:db8::42]:21118',options);
-  assert.deepEqual(calls,[['/usr/bin/open',['-a',home+'/Applications/RustDesk.app',nativeUri('[2001:db8::42]:21118')],{timeout:8000,maxBuffer:4096}]]);
+  assert.deepEqual(calls,[
+    ['/usr/bin/open',['-a',home+'/Applications/RustDesk.app','rustdesk://connection/new/192.0.2.42:21118'],{timeout:8000,maxBuffer:4096}],
+    ['/usr/bin/open',['-a',home+'/Applications/RustDesk.app','rustdesk://connection/new/[2001:db8::42]:21118'],{timeout:8000,maxBuffer:4096}]
+  ]);
   assert.equal(Object.hasOwn(calls[0][2],'shell'),false);
   await assert.rejects(launchRustDesk('123456789',{...options,platform:'linux'}),{code:'NATIVE_PLATFORM_UNSUPPORTED'});
   await assert.rejects(launchRustDesk('123456789',{...options,exists:()=>false}),{code:'NATIVE_CLIENT_NOT_FOUND'});
   await assert.rejects(launchRustDesk('123456789',{...options,execute:(_p,_a,_o,done)=>done(Error('synthetic failure'))}),{code:'NATIVE_LAUNCH_FAILED'});
-  assert.equal(calls.length,1);
+  assert.equal(calls.length,2);
 });
 
 test('identity includes the SSH peer, account, port and controller rather than an address or label',()=>{
