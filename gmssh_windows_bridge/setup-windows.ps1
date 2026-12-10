@@ -29,7 +29,8 @@ function Read-GMSSHManagedDeploymentSecrets {
         try{
             # Redirected/headless Windows PowerShell has no console code page.
             $stream=[Console]::OpenStandardInput()
-            $reader=[IO.StreamReader]::new($stream,[Text.UTF8Encoding]::new($false,$true),$false)
+            # Recognize only the UTF-8 preamble; never autodetect UTF-16/32.
+            $reader=[IO.StreamReader]::new($stream,[Text.UTF8Encoding]::new($true,$true),$false)
             $raw=$reader.ReadLine()
         }catch{throw '部署凭据输入格式无效。'}
         finally{if($reader){$reader.Dispose()}elseif($stream){$stream.Dispose()}}
@@ -172,10 +173,11 @@ try {
     exit 1
 }
 if($CreateManagedAccount){
-    $newSecret=$null;$desktopSecret=$null
+    $newSecret=$null;$desktopSecret=$null;$managedPhase='managed-preserve'
     try{
         if(-not $PreserveExisting -or $plan -cne 'PreserveExisting'){throw '新增专用账号参数只适用于新的保留服务安装。'}
         if($NoUI){
+            $managedPhase='managed-input'
             $inputSecrets=Read-GMSSHManagedDeploymentSecrets
             $newSecret=$inputSecrets.account;$desktopSecret=$inputSecrets.desktop;$inputSecrets=$null
         }else{
@@ -186,6 +188,7 @@ if($CreateManagedAccount){
             $newSecret=Read-GMSSHPassword 'GMSSH Windows · 新专用账号' '请设置新建 gmssh 专用本地账号的密码，不是原 Windows 用户密码或 PIN。'
             $desktopSecret=Read-GMSSHPassword 'GMSSH Windows · 保留桌面' '请输入现有 RustDesk 固定口令，仅验证并加密保存，不重置原密码。' $false $true
         }
+        $managedPhase='managed-preserve'
         $result=Install-GMSSHManagedPreserved -SetupRoot $PSScriptRoot -ProgramRoot $root -DataRoot $reportDirectory -ExpectedComputer $ExpectedComputer -TrayUserSid $TrayUserSid -ControllerAddress $ControllerAddress -SSHControllerAddress $peerAddress -AccountPassword $newSecret -DesktopPassword $desktopSecret -PreserveFirewallState:$PreserveFirewallState
         if($NoUI){[Console]::Write((@{status='ok';result=$result}|ConvertTo-Json -Depth 6 -Compress))}
         else{
@@ -193,7 +196,10 @@ if($CreateManagedAccount){
             [void][Windows.Forms.MessageBox]::Show($message,'GMSSH Windows · 安装结果')
         }
     }catch{
-        if($NoUI){[Console]::Write('{"status":"error","phase":"managed-preserve","code":"GMSSH_MANAGED_PRESERVE_INCOMPLETE"}');exit 1}
+        if($NoUI){
+            $code=if($managedPhase -ceq 'managed-input'){'GMSSH_MANAGED_INPUT_INVALID'}else{'GMSSH_MANAGED_PRESERVE_INCOMPLETE'}
+            [Console]::Write((@{status='error';phase=$managedPhase;code=$code}|ConvertTo-Json -Compress));exit 1
+        }
         [void][Windows.Forms.MessageBox]::Show(('安装未完成：'+$_.Exception.Message),'GMSSH Windows')
         exit 1
     }finally{if($newSecret){$newSecret.Dispose()};if($desktopSecret){$desktopSecret.Dispose()}}
