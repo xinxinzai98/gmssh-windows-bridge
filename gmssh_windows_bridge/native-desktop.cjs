@@ -4,7 +4,7 @@ const {isIP}=require('node:net'),{randomUUID,createHash}=require('node:crypto'),
 const ID=/^[a-f0-9]{32}$/i;
 const fail=code=>Object.assign(Error(code),{code});
 function nativeTarget(value){
-  if(typeof value!=='string'||value.length>128||value!==value.trim())throw fail('INVALID_NATIVE_TARGET');
+  if(typeof value!=='string'||value.length>128||value!==value.trim()||value.includes('%'))throw fail('INVALID_NATIVE_TARGET');
   if(/^[A-Za-z0-9_-]{3,64}$/.test(value))return value;
   if(isIP(value))return isIP(value)===6?'['+value+']':value;
   if(value.startsWith('[')&&value.endsWith(']')&&isIP(value.slice(1,-1))===6)return value;
@@ -12,7 +12,8 @@ function nativeTarget(value){
   if(address&&isIP(address[1].replace(/^\[|\]$/g,''))===(address[1].startsWith('[')?6:4)&&Number(address[2])>0&&Number(address[2])<=65535)return value;
   throw fail('INVALID_NATIVE_TARGET');
 }
-function nativeUri(target){return 'rustdesk://connection/new/'+encodeURIComponent(nativeTarget(target));}
+// RustDesk consumes the path literally; only the validated target may enter it.
+function nativeUri(target){return 'rustdesk://connection/new/'+nativeTarget(target);}
 function nativeIdentity({fingerprint,username,port,authorizationId=null}){
   if(typeof fingerprint!=='string'||!fingerprint||typeof username!=='string'||!username||!Number.isInteger(port)||port<1||port>65535||authorizationId!==null&&typeof authorizationId!=='string')return null;
   return createHash('sha256').update(JSON.stringify([fingerprint,username,port,authorizationId])).digest('hex');

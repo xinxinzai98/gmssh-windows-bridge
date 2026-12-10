@@ -7,8 +7,22 @@ window.installGMSSHNativeDesktop=function({devices}){
   const call=async(action,machineId,extra={})=>{const reply=await window.electronAPI.invoke('render-to-main',{type:'gmssh-native-desktop',data:{action,machineId,...extra}});if(reply?.status!=='ok')throw Error(errors[reply?.code]||'原生桌面入口未完成，请检查本机配置。');return reply.data;};
   const dialog=make('dialog'),title=make('h2','RustDesk 连接设置'),description=make('p'),form=make('form'),label=make('label','RustDesk ID 或直连地址'),target=make('input'),hint=make('p','推荐填写 RustDesk ID；此会话使用 RustDesk 自己的密码和权限，在原生窗口中输入和记住。IPv6 直连可填写 [地址]:端口。'),note=make('p'),buttons=make('div'),cancel=make('button','取消'),save=make('button','保存'),saveOpen=make('button','保存并打开'),toast=make('div');
   dialog.setAttribute('aria-label','RustDesk 连接设置');dialog.className='gm-native-desktop-dialog';target.required=true;target.maxLength=128;target.autocomplete='off';target.spellcheck=false;target.name='rustdesk-target';target.setAttribute('aria-label','RustDesk ID 或直连地址');target.placeholder='例如 123456789';label.append(target);note.setAttribute('role','status');toast.setAttribute('role','status');toast.hidden=true;
-  cancel.type='button';save.type='submit';saveOpen.type='submit';buttons.append(cancel,save,saveOpen);form.append(label,hint,note,buttons);dialog.append(title,description,form);document.body.append(dialog,toast);
-  const style=make('style');style.textContent='.gm-native-desktop-dialog{width:min(480px,calc(100vw - 40px));box-sizing:border-box;background:var(--gm-surface,#202020);color:var(--gm-text,#eee);border:1px solid #555;border-radius:12px;padding:24px;font:14px system-ui;max-height:calc(100dvh - 32px);overflow-y:auto}.gm-native-desktop-dialog::backdrop{background:#0008}.gm-native-desktop-dialog h2{font-size:18px;margin:0 0 14px}.gm-native-desktop-dialog label{display:block}.gm-native-desktop-dialog input{display:block;box-sizing:border-box;width:100%;margin:8px 0;padding:10px;background:#141414;color:#eee;border:1px solid #666;border-radius:6px;font:inherit}.gm-native-desktop-dialog p{line-height:1.6;overflow-wrap:anywhere}.gm-native-desktop-dialog form>div{display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap}.gm-native-desktop-dialog button{padding:8px 12px;font:inherit;cursor:pointer}.gm-native-desktop-dialog [role=status]{color:#ffc587}';document.head.append(style);
+  cancel.type='button';save.type='submit';saveOpen.type='submit';saveOpen.className='gm-native-desktop-primary';buttons.append(cancel,save,saveOpen);form.append(label,hint,note,buttons);dialog.append(title,description,form);document.body.append(dialog,toast);
+  const style=make('style');style.textContent=`
+.gm-native-desktop-dialog{width:min(480px,calc(100vw - 40px));margin:auto;box-sizing:border-box;background:var(--gm-surface,#202020);color:var(--gm-text,#eee);border:1px solid #555;border-radius:12px;padding:24px;font:14px system-ui;max-height:calc(100dvh - 32px);overflow-y:auto}
+.gm-native-desktop-dialog::backdrop{background:#0008}
+.gm-native-desktop-dialog h2{font-size:18px;margin:0 0 14px}
+.gm-native-desktop-dialog label{display:block}
+.gm-native-desktop-dialog input{display:block;box-sizing:border-box;width:100%;margin:8px 0;padding:10px;background:#141414;color:#eee;border:1px solid #666;border-radius:6px;font:inherit}
+.gm-native-desktop-dialog p{line-height:1.6;overflow-wrap:anywhere}
+.gm-native-desktop-dialog form>div{display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap}
+.gm-native-desktop-dialog button{padding:8px 12px;font:inherit;color:#f3f4f6;background:#303641;border:1px solid #6b7280;border-radius:6px;cursor:pointer}
+.gm-native-desktop-dialog button:hover:not(:disabled){background:#414b5a}
+.gm-native-desktop-dialog button.gm-native-desktop-primary{color:#fff;background:#2563eb;border-color:#60a5fa}
+.gm-native-desktop-dialog button.gm-native-desktop-primary:hover:not(:disabled){background:#1d4ed8}
+.gm-native-desktop-dialog button:focus-visible{outline:2px solid #93c5fd;outline-offset:3px}
+.gm-native-desktop-dialog button:disabled{color:#b0b5bf;background:#242a34;border-color:#4b5563;cursor:not-allowed}
+.gm-native-desktop-dialog [role=status]{color:#ffc587}`;document.head.append(style);
   Object.assign(toast.style,{position:'fixed',bottom:'24px',right:'24px',maxWidth:'min(420px,calc(100vw - 80px))',padding:'12px 16px',background:'#252528',color:'#eee',border:'1px solid #666',borderRadius:'8px',zIndex:'2147483647',font:'14px system-ui'});
   let selected,epoch=0,disposed=false,timer;const pending=new Set();
   function activate(id){window.gmsshWindowsControllers?.get(id)?.useNative?.();window.gmsshHomeController?.nativeDesktop?.(id);}
